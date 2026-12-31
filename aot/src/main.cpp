@@ -11,8 +11,12 @@ std::unique_ptr<rex::ui::WindowedApp> ArmyoftworecompApp::Create(rex::ui::Window
 
 REX_DEFINE_APP(armyoftworecomp, ArmyoftworecompApp::Create)
 
-#if defined(_WIN32) && defined(_M_X64)
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 #include <math.h>
+#if defined(__MINGW32__) && defined(_UCRT)
+// The UCRT import library provides this API, but MinGW's math.h omits it.
+extern "C" __declspec(dllimport) int __cdecl _set_FMA3_enable(int);
+#endif
 
 // The x64 CRT picks FMA3 versions of its math functions on CPUs that have FMA3
 // (not the ones the compat build is for), and they round some results

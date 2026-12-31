@@ -28,8 +28,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+// Some Windows SDKs (including LLVM-MinGW) lack the adapter query API.
+// Only the GPU temperature sample needs it. Keep DXGI and PDH counters.
+#if __has_include(<d3dkmthk.h>)
+#define AO2_HAS_D3DKMT 1
 #include <winternl.h> // NTSTATUS for d3dkmthk.h
 #include <d3dkmthk.h>
+#endif
 #include <dxgi1_6.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -176,6 +181,7 @@ namespace ao2::perf
       return values;
     }
 
+#ifdef AO2_HAS_D3DKMT
     // NVIDIA's management library (nvml.dll, with the driver), loaded at run time.
     class Nvml
     {
@@ -214,6 +220,7 @@ namespace ao2::perf
       void *device_ = nullptr;
       int (*temperature_)(void *, int, unsigned *) = nullptr;
     };
+#endif
 
     // The renderer's adapter: load and dedicated memory (PDH), temperature
     // (NVML, else D3DKMT), the game's video memory and the total (DXGI).
@@ -271,6 +278,7 @@ namespace ao2::perf
           }
         }
         mark(ao2::spikes::kSamplePdh);
+#ifdef AO2_HAS_D3DKMT
         if ((nvml_open_ || kmt_adapter_) && temperature_samples_++ % kTemperatureSamples == 0)
         {
           WaitForPresent();
@@ -298,6 +306,7 @@ namespace ao2::perf
           mark(ao2::spikes::kSampleTemperature);
         }
         s.gpu_temperature = temperature_;
+#endif
         if (adapter_)
         {
           DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
@@ -344,6 +353,7 @@ namespace ao2::perf
           }
         }
 
+#ifdef AO2_HAS_D3DKMT
         D3DKMT_OPENADAPTERFROMLUID open = {};
         open.AdapterLuid = luid;
         if (D3DKMTOpenAdapterFromLuid(&open) >= 0)
@@ -358,6 +368,7 @@ namespace ao2::perf
           nvml_open_ = D3DKMTQueryAdapterInfo(&query) >= 0 &&
                        nvml_.Open(address.BusNumber, address.DeviceNumber, address.FunctionNumber);
         }
+#endif
 
         ComPtr<IDXGIFactory4> factory;
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
@@ -374,12 +385,14 @@ namespace ao2::perf
       std::wstring tag_;
       PDH_HQUERY query_ = nullptr;
       PDH_HCOUNTER engines_ = nullptr, memory_ = nullptr;
+#ifdef AO2_HAS_D3DKMT
       D3DKMT_HANDLE kmt_adapter_ = 0;
       static constexpr uint32_t kTemperatureSamples = 5;
       uint32_t temperature_samples_ = 0;
       float temperature_ = 0.0f;
       Nvml nvml_;
       bool nvml_open_ = false;
+#endif
       ComPtr<IDXGIAdapter3> adapter_;
       double vram_total_ = -1.0;
     };
