@@ -1,5 +1,8 @@
 // Long-lived process fixture. The test driver issues lifecycle events
 // normally supplied by the title. No synthesized guest functions or data.
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
 #include "coop_link.h"
 #include "coop_profile.h"
 #include "direct6.h"
@@ -10,6 +13,13 @@
 int main(int argc, char **argv) try
 {
   if (argc != 3) return 2;
+#ifdef _WIN32
+  // The game normally initializes Winsock in ea::Start before admission.
+  WSADATA data{};
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
+    throw std::runtime_error("Winsock startup failed");
+  struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
+#endif
   bool host = std::string_view(argv[1]) == "host";
   auto config = ao2::diagnostics::Resolve(argv[2], [&](auto &k) {
     return std::string(k.trace && std::string_view(argv[2]) == "trace" ? k.trace : k.play);

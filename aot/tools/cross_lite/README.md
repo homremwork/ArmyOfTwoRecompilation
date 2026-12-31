@@ -1,0 +1,60 @@
+# Cross-compiling Windows host tools on Linux
+
+This build uses LLVM-MinGW UCRT and the existing B sources. It requires no Xbox files, ReXGlue compilation, GPU, MSVC installation or Wine. No executable, third-party library or private key is checked in.
+
+## Build and inspect
+
+Run from the repository root on x86-64 Linux. The build uses a separate output directory. These commands pin the official [LLVM-MinGW 20261215 release](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215) and its SHA-256 digest.
+
+```bash
+set -eu
+work=$(mktemp -d)
+archive=llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+curl -fLsS "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$archive" -o "$work/$archive"
+echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  $work/$archive" | sha256sum --check
+mkdir "$work/toolchain"
+tar -xf "$work/$archive" --strip-components=1 --no-same-owner -C "$work/toolchain"
+python3 aot/tools/cross_lite/build.py --toolchain "$work/toolchain" --out "$work/windows"
+(cd "$work/windows" && sha256sum --check SHA256SUMS)
+echo "$work/windows"
+```
+
+The Python builder invokes Clang 23.1.8 for `x86_64-w64-windows-gnu` with C++23, `-march=x86-64-v3`, strict contraction settings and static compiler runtimes. UCRT and Windows system DLLs remain dynamic. `llvm-readobj` checks the machine, PE32+ header, console subsystem, ASLR, NX, DLL dependencies and selected API imports. A reproducible link uses `--no-insert-timestamp`. The output checksums identify local builds. They do not authenticate a downloaded package.
+
+| Tool | Purpose |
+|---|---|
+| `ao2_lobby_server.exe` | Original standalone IPv4 LAN server compiled from `lobby_server_main.cpp` and `ea_server.cpp`. This listens on multiple interfaces if run. The smoke tests never launch it. |
+| `ao2_pair6.exe` | Linux fixture source compiled with Windows Winsock startup, the real EA, AO2L and admission handlers and deterministic math. For local IPv6 use only with the controlled pair driver. |
+| `ao2_identity_check.exe` | Real Windows CNG key generation, persistence and signing. Run through the smoke driver in a temporary working directory. |
+| `ao2_seh_check.exe` | Software exception with a Windows SEH filter, a separate C++ throw/catch, and 4,096 comparisons of the redirected UCRT log2f import with B's deterministic implementation. |
+| `ao2_diag_check.exe`, `ao2_diag_trial.exe`, `ao2_diag_bench.exe` | Original diagnostic ring checks, capture and watchdog trials, and an optional standalone microbenchmark. |
+
+## Run on a native Windows x64 test machine
+
+Use Windows 10 or later with an x86-64-v3 CPU. Copy the output directory and use a Python 3.11+ environment with the direct6 dependencies. Run these commands from the same source revision. The first test uses no networking. The optional pair tests open IPv6 loopback sockets on the test PC only.
+
+```powershell
+python -m pip install -r aot/tools/direct6/requirements.txt
+python -B aot/tools/cross_lite/smoke.py C:\work\windows
+python -B aot/tools/direct6/test_pair.py C:\work\windows\ao2_pair6.exe --repeat 3
+python -B aot/tools/direct6/test_pair.py C:\work\windows\ao2_pair6.exe --reject
+```
+
+`smoke.py` runs the two diagnostic tests, the Windows exception and log2f check, and creates a throwaway identity in a temporary directory. It reloads the same public key in a second process, checks the SHA-256 player ID and verifies both signatures with Python cryptography. No identity bytes are printed. The pair fixture uses synthetic XUIDs. Standalone admission deliberately omits the game's math hook requirement. Run the separate SEH check to test the actual patch.
+
+## Evidence and limits
+
+Linux cross-compilation and PE inspection cover the host tools only. Native Linux controls passed the ring, capture and identity checks using the OpenSSL implementation of `identity.cpp`. They can be reproduced with GCC, OpenSSL 3 development files and Python cryptography.
+
+```bash
+native=$(mktemp -d)
+for part in check trial; do
+  g++ -std=c++23 -O1 -UNDEBUG -pthread -Iaot/src "aot/tools/diagnostics/$part.cpp" -o "$native/ao2_diag_$part"
+done
+g++ -std=c++23 -O1 -pthread -DAO2_HEADLESS -DAO2_STANDALONE_SERVER -Iaot/src \
+  aot/tools/cross_lite/identity_check.cpp aot/src/identity.cpp aot/src/identity_openssl.cpp \
+  -lcrypto -o "$native/ao2_identity_check"
+python3 -B aot/tools/cross_lite/smoke.py "$native"
+```
+
+The Windows executable checks still require native execution. The Linux tests cannot establish Windows CNG, exception dispatch, import redirection or Winsock behavior. In particular, the GNU-target Clang driver warned that `-fasync-exceptions` was unused. Forcing it through the internal frontend option crashed Clang 23.1.8 in SimplifyCFG under `-O2`. The builder uses `-fms-extensions` on the SEH probe and leaves the target's default unwind model intact. Successful SEH compilation covers the specific host sample. A ReXGlue SDK cross-build, translated code, D3D12, Vulkan, a live game session and mixed-OS connectivity all require separate validation.
