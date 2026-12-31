@@ -1,6 +1,9 @@
 // Drive the SDK itself with dynamically allocated, synthetic ABI records.
 // Run with session_pair.py; no game module or dispatch table is loaded.
+#include <arpa/inet.h>
+#include <poll.h>
 #include <rex/runtime.h>
+#include <rex/system/xsocket.h>
 #include <rex/logging.h>
 #include "xlive_net.h"
 #include <chrono>
@@ -27,6 +30,66 @@ void awaitMarker(const fs::path& file) {
     std::this_thread::sleep_for(10ms);
   }
 }
+
+#ifndef AO2_SESSION_ONLY
+// The two XNKIDs below are a test-only payload. XSocket passes VDP bytes
+// through over UDP, and WSARecvFrom scatters into SDK-allocated guest memory.
+// This checks the transport, not the game's packet format.
+void exchange(rex::Runtime& runtime, bool host, const fs::path& dir, uint64_t id) {
+  using namespace rex::system;
+  object_ref<XSocket> socket(new XSocket(runtime.kernel_state()));
+  require(socket->Initialize(XSocket::X_AF_INET, XSocket::X_SOCK_DGRAM, XSocket::X_IPPROTO_VDP) == 0 &&
+          socket->is_vdp(), "VDP socket");
+  XSOCKADDR_IN local{}, remote{};
+  local.sin_family = remote.sin_family = XSocket::X_AF_INET;
+  local.sin_addr = inet_addr(host ? "127.0.0.1" : "127.0.0.2");
+  remote.sin_addr = inet_addr(host ? "127.0.0.2" : "127.0.0.1");
+  require(socket->Bind(&local, sizeof(local)) == 0 && socket->bound_port() != 0, "VDP bind");
+  auto mine = dir / (host ? "port1" : "port2");
+  auto peer = dir / (host ? "port2" : "port1");
+  std::ofstream(mine) << socket->bound_port();
+  ready(mine.string() + ".ready");
+  awaitMarker(peer.string() + ".ready");
+  uint16_t port = 0;
+  require(bool(std::ifstream(peer) >> port) && port > 0, "VDP endpoint");
+  remote.sin_port = port;
+  XNKID message[2]{};
+  U64ToXnkid(id, &message[0]);
+  U64ToXnkid(LocalXuid(0), &message[1]);
+  require(socket->SendTo(reinterpret_cast<const uint8_t*>(message), sizeof(message), 0, &remote) ==
+          int(sizeof(message)), "VDP send");
+  pollfd fd{int(socket->native_handle()), POLLIN, 0};
+  require(poll(&fd, 1, 5000) == 1 && (fd.revents & POLLIN), "VDP poll");
+
+  struct Scatter {
+    XWSABUF buffers[2];
+    rex::be<uint32_t> bytes;
+    XSOCKADDR_IN src;
+    XNKID session;
+    uint8_t gap[8];
+    XNKID sender;
+  };
+  auto memory = runtime.memory();
+  auto base = memory->SystemHeapAlloc(sizeof(Scatter));
+  require(base != 0, "scatter allocation");
+  auto data = memory->TranslateVirtual<Scatter*>(base);
+  *data = {};
+  data->buffers[0].len = data->buffers[1].len = sizeof(XNKID);
+  data->buffers[0].buf_ptr = base + offsetof(Scatter, session);
+  data->buffers[1].buf_ptr = base + offsetof(Scatter, sender);
+  require(socket->WSARecvFrom(base, 2, base + offsetof(Scatter, bytes), 0,
+                              base + offsetof(Scatter, src), 0, 0) == 0, "VDP scatter");
+  require(data->bytes == sizeof(message) && XnkidToU64(data->session) == id &&
+          XnkidToU64(data->sender) == (host ? partnerId : hostId) &&
+          data->src.sin_addr == remote.sin_addr && data->src.sin_port == port &&
+          socket->traffic().sent_packets == 1 && socket->traffic().recv_packets == 1,
+          "VDP payload, source and counters");
+  memory->SystemHeapFree(base);
+  socket->Close();
+  socket->ReleaseHandle();
+}
+
+#endif
 
 int main(int argc, char** argv) try {
   if (argc != 4) return 2;
@@ -98,6 +161,10 @@ int main(int argc, char** argv) try {
             updated[0].open_public == 0, "host membership readback");
     ready(dir / "verified");
   }
+#ifndef AO2_SESSION_ONLY
+  exchange(runtime, host, dir, session->session_id());
+  std::cout << argv[1] << " synthetic VDP scatter passed\n";
+#endif
   require(session->End() == 0 && session->Leave(&member) == 0, "end and leave");
   require(session->Snapshot().open_public == 1 && session->Delete() == 0, "withdraw");
   session->ReleaseHandle();
