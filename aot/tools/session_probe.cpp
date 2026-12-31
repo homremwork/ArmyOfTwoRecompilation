@@ -92,7 +92,8 @@ void exchange(rex::Runtime& runtime, bool host, const fs::path& dir, uint64_t id
 #endif
 
 int main(int argc, char** argv) try {
-  if (argc != 4) return 2;
+  bool only = argc == 5 && std::string_view(argv[4]) == "--session-only";
+  if (argc != 4 && !only) return 2;
   bool host = std::string_view(argv[1]) == "host";
   fs::path dir(argv[2]);
   rex::InitLoggingEarly();
@@ -162,8 +163,10 @@ int main(int argc, char** argv) try {
     ready(dir / "verified");
   }
 #ifndef AO2_SESSION_ONLY
-  exchange(runtime, host, dir, session->session_id());
-  std::cout << argv[1] << " synthetic VDP scatter passed\n";
+  if (!only) {
+    exchange(runtime, host, dir, session->session_id());
+    std::cout << argv[1] << " synthetic VDP scatter passed\n";
+  }
 #endif
   require(session->End() == 0 && session->Leave(&member) == 0, "end and leave");
   require(session->Snapshot().open_public == 1 && session->Delete() == 0, "withdraw");
