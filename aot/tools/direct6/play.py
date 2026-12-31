@@ -25,7 +25,8 @@ def flags(args, assets):
         "--net_gamertag=" + args.name, "--game_data_root=" + str(assets),
         "--user_data_root=" + str(args.state / "saves"), "--cache_root=" + str(args.state / "cache"),
         "--ao2_identity_file=./identity.key",
-        "--fullscreen=false", "--window_width=1280", "--window_height=720", "--resolution_scale=1",
+        "--fullscreen=false", "--resolution=1280x720", "--resolution_scale=1",
+        "--window_width=1280", "--window_height=720",
         "--vsync=false",
     ]
     if manifest.HOST == "linux":

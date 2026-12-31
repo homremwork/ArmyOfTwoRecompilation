@@ -103,6 +103,13 @@ class Protocol(unittest.TestCase):
         self.assertIn("--ao2_coop_server=false", trace)
         self.assertIn("--ao2_coop_sync_trace=true", trace)
         self.assertIn("--net_loop6_bridge=true", trace)
+        self.assertIn("--resolution=1280x720", trace)
+        with patch.object(manifest, "HOST", "windows"):
+            args.profile = "play"
+            windows = flags(args, Path("inputs"))
+            self.assertIn("--resolution=1280x720", windows)
+            self.assertIn("--ao2_native_gpu=on", windows)
+            self.assertNotIn("--graphics_backend=vulkan", windows)
         self.assertEqual(len(trace), len({v.split("=")[0] for v in trace}))
 
 
