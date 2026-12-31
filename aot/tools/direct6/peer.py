@@ -234,7 +234,18 @@ class Pair:
         loop = asyncio.get_running_loop()
 
         async def listen(ip, port, callback, **options):
-            sock = stack.enter_context(bound(ip, port))
+            # Keep exclusive binding on Windows. The previous session's
+            # accepted sockets can hold the address during a quick restart.
+            for attempt in range(25):
+                try:
+                    sock = stack.enter_context(bound(ip, port))
+                    break
+                except OSError as error:
+                    if os.name != "nt" or getattr(error, "winerror", None) not in (10048, 10013) or attempt == 24:
+                        raise
+                    if not attempt:
+                        print(f"Waiting for TCP port {port} to become available...", file=sys.stderr)
+                    await asyncio.sleep(.5)
             sock.listen(8)
             server = await asyncio.start_server(callback, sock=sock, limit=8192, **options)
             stack.callback(server.close)

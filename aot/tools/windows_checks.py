@@ -20,10 +20,8 @@ HELPERS = (["windows_checks.py", "cross_lite/smoke.py"] +
                                                 "play.toml", "trace.toml", "shared.toml")])
 
 
-def pack(smoke, probes, dest):
+def files(smoke, probes):
     from direct6.package_windows import pe64, sha
-    if dest.exists() or dest.is_symlink() or dest.suffix.lower() != ".zip":
-        raise ValueError("use a new private ZIP file")
     sums = {}
     for line in (smoke / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split("  ")
@@ -41,6 +39,13 @@ def pack(smoke, probes, dest):
         payload[name] = probes / name
     # Deliberately omit the lobby server, build receipts, generated files,
     # credentials, symbols, and everything requiring a title or a shader dump.
+    return payload
+
+
+def pack(smoke, probes, dest):
+    if dest.exists() or dest.is_symlink() or dest.suffix.lower() != ".zip":
+        raise ValueError("use a new private ZIP file")
+    payload = files(smoke, probes)
     with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED) as z:
         for name, file in sorted(payload.items()):
             if file.is_symlink():
@@ -62,7 +67,7 @@ def run():
         [HERE / "ao2_unicode_probe.exe"],
         [HERE / "texture_loader_test.exe"],
         python("diagnostics/test_sdk.py", "--exe", HERE / "ao2_profile_probe.exe"),
-        python("direct6/test_pair.py", HERE / "ao2_pair6.exe", "--repeat", "3"),
+        python("direct6/test_pair.py", HERE / "ao2_pair6.exe", "--follow-host", "--repeat", "3"),
         python("direct6/test_pair.py", HERE / "ao2_pair6.exe", "--reject"),
     ]
     with tempfile.TemporaryDirectory() as work:
