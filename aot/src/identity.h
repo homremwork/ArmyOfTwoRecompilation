@@ -1,6 +1,6 @@
 // identity.h - The player's identity: one ID for every way of playing online.
 //
-// A P-256 key pair (Windows CNG, bcrypt) made on the first start and kept in
+// A P-256 key pair (Windows CNG or Linux OpenSSL 3) made on the first start and kept in
 // settings\identity.key (ao2_identity_file for a second copy on one PC). From
 // its public key come:
 //
@@ -43,7 +43,7 @@ namespace ao2::identity
   const std::string &DefaultGamertag();
 
   Signature Sign(std::string_view data);
-  // Whether `sig` is `key`'s signature of `data` (keys seen are kept).
+  // Whether `sig` is `key`'s signature of `data` (CNG caches peer keys).
   bool Verify(const PublicKey &key, std::string_view data, const Signature &sig);
 
   std::string PlayerIdOf(const PublicKey &key);

@@ -245,6 +245,10 @@ endif()
 
 if(WIN32)
     target_link_libraries(armyoftworecomp PRIVATE d3d12 dxgi d3dcompiler ws2_32 iphlpapi synchronization dbghelp pdh gdi32 winmm bcrypt)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+    target_sources(armyoftworecomp PRIVATE src/identity_openssl.cpp)
+    target_link_libraries(armyoftworecomp PRIVATE OpenSSL::Crypto)
 endif()
 
 # Online play over Steam (src/steam_net.cpp) with the Steamworks SDK in

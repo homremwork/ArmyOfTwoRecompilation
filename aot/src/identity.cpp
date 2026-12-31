@@ -3,12 +3,21 @@
 #include "identity.h"
 
 #include "log_files.h"
+#ifndef AO2_HEADLESS
 #include "utils.h"
+#endif
+
+#ifdef _WIN32
 
 // clang-format off
 #include <windows.h>
 #include <bcrypt.h>
 // clang-format on
+#else
+#include "identity_openssl.h"
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#endif
 
 #include <cctype>
 #include <cstdarg>
@@ -21,6 +30,7 @@
 #include <mutex>
 #include <vector>
 
+#ifndef AO2_HEADLESS
 #include <rex/cvar.h>
 
 REXCVAR_DEFINE_STRING(ao2_identity_file, "", "Online",
@@ -28,21 +38,25 @@ REXCVAR_DEFINE_STRING(ao2_identity_file, "", "Online",
                       "game on one PC needs a file of its own to be another player.");
 REXCVAR_DEFINE_STRING(ao2_generated_gamertag, "", "Online", "The launcher's fallback when net_gamertag is empty.");
 
+#endif
+
 namespace ao2::identity
 {
   namespace
   {
+    std::mutex g_mutex;
+    bool g_ready = false;
+#ifdef _WIN32
     constexpr char kFileTag[] = "ao2-identity-p256";
     constexpr size_t kMaxCachedKeys = 512;
 
-    std::mutex g_mutex;
-    bool g_ready = false;
     BCRYPT_ALG_HANDLE g_alg = nullptr;
     BCRYPT_KEY_HANDLE g_key = nullptr;
+    std::map<PublicKey, BCRYPT_KEY_HANDLE> g_peer_keys;
+#endif
     PublicKey g_public = {};
     std::string g_player_id, g_friend_code;
     uint64_t g_xuid = 0;
-    std::map<PublicKey, BCRYPT_KEY_HANDLE> g_peer_keys;
 
     void Log(const char *fmt, ...)
     {
@@ -55,7 +69,11 @@ namespace ao2::identity
       }
       std::time_t now = std::time(nullptr);
       std::tm local = {};
+#ifdef _WIN32
       localtime_s(&local, &now);
+#else
+      localtime_r(&now, &local);
+#endif
       std::fprintf(f, "[%02d:%02d:%02d] ", local.tm_hour, local.tm_min, local.tm_sec);
       va_list args;
       va_start(args, fmt);
@@ -106,6 +124,7 @@ namespace ao2::identity
       return out;
     }
 
+#ifdef _WIN32
     std::array<uint8_t, 32> Sha256(std::string_view data)
     {
       std::array<uint8_t, 32> out = {};
@@ -114,12 +133,19 @@ namespace ao2::identity
       return out;
     }
 
+#endif
+
     std::filesystem::path KeyFile()
     {
+#ifdef AO2_HEADLESS
+      return std::filesystem::path("settings") / "identity.key";
+#else
       std::string file = REXCVAR_GET(ao2_identity_file);
       return file.empty() ? utils::SettingsDir() / "identity.key" : std::filesystem::path(file);
+#endif
     }
 
+#ifdef _WIN32
     // BCRYPT_ECCPRIVATE_BLOB: header, X, Y, d (32 bytes each).
     bool ImportPrivate(const std::vector<uint8_t> &blob)
     {
@@ -226,6 +252,7 @@ namespace ao2::identity
       g_peer_keys[key] = h;
       return h;
     }
+#endif
   } // namespace
 
   bool Start()
@@ -235,12 +262,13 @@ namespace ao2::identity
     {
       return true;
     }
+    const std::filesystem::path path = KeyFile();
+#ifdef _WIN32
     if (BCryptOpenAlgorithmProvider(&g_alg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) != 0)
     {
       Log("no ECDSA P-256 provider: unsigned");
       return false;
     }
-    const std::filesystem::path path = KeyFile();
     bool loaded = Load(path);
     if (!loaded)
     {
@@ -264,12 +292,24 @@ namespace ao2::identity
         return false;
       }
     }
+#else
+    bool loaded = false;
+    if (!crypto::LoadOrCreate(path, g_public, loaded))
+    {
+      Log("cannot load or create %s (existing keys are left untouched)", path.string().c_str());
+      return false;
+    }
+#endif
     g_player_id = PlayerIdOf(g_public);
+    if (g_player_id.empty())
+      return false;
     g_friend_code = FriendCodeOf(g_player_id);
     g_xuid = XuidOf(g_player_id);
     char xuid[24];
     std::snprintf(xuid, sizeof(xuid), "%016llX", (unsigned long long)g_xuid);
+#ifndef AO2_HEADLESS
     rex::cvar::SetFlagByName("net_xuid", xuid);
+#endif
     g_ready = true;
     Log("%s %s: player %s, friend code %s, XUID %s", loaded ? "loaded" : "made", path.string().c_str(),
         g_player_id.c_str(), g_friend_code.c_str(), xuid);
@@ -291,11 +331,16 @@ namespace ao2::identity
   {
     static const std::string name = [] {
       uint64_t bits = (OwnXuid() & 0x0000FFFFFFFFFFF0ull) >> 4;
+#ifdef _WIN32
       if (!Ready() && BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&bits), sizeof(bits),
                                       BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
       {
         bits = GetTickCount64();
       }
+#else
+      if (!Ready() && RAND_bytes(reinterpret_cast<unsigned char *>(&bits), sizeof(bits)) != 1)
+        bits = static_cast<uint64_t>(std::time(nullptr)); // display name only
+#endif
       char suffix[7];
       std::snprintf(suffix, sizeof(suffix), "%06llu", static_cast<unsigned long long>((bits >> 1) % 1000000ull));
       return std::string((bits & 1) ? "Salem" : "Rios") + suffix;
@@ -305,6 +350,7 @@ namespace ao2::identity
 
   Signature Sign(std::string_view data)
   {
+#ifdef _WIN32
     Signature sig = {};
     auto hash = Sha256(data);
     std::lock_guard lock(g_mutex);
@@ -315,10 +361,15 @@ namespace ao2::identity
       sig = {};
     }
     return sig;
+#else
+    std::lock_guard lock(g_mutex);
+    return g_ready ? crypto::Sign(data) : Signature{};
+#endif
   }
 
   bool Verify(const PublicKey &key, std::string_view data, const Signature &sig)
   {
+#ifdef _WIN32
     auto hash = Sha256(data);
     std::lock_guard lock(g_mutex);
     if (!g_alg)
@@ -328,11 +379,20 @@ namespace ao2::identity
     BCRYPT_KEY_HANDLE h = PeerKey(key);
     return h && BCryptVerifySignature(h, nullptr, hash.data(), ULONG(hash.size()),
                                       const_cast<PUCHAR>(sig.data()), ULONG(sig.size()), 0) == 0;
+#else
+    return crypto::Verify(key, data, sig);
+#endif
   }
 
   std::string PlayerIdOf(const PublicKey &key)
   {
+#ifdef _WIN32
     auto hash = Sha256(std::string_view(reinterpret_cast<const char *>(key.data()), key.size()));
+#else
+    std::array<unsigned char, 32> hash{};
+    if (EVP_Digest(key.data(), key.size(), hash.data(), nullptr, EVP_sha256(), nullptr) != 1)
+      return {};
+#endif
     return Hex(hash.data(), 16);
   }
 
