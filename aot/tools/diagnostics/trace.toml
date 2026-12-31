@@ -1,0 +1,6 @@
+# Short repro on both peers. Archive logs before every restart.
+log_to_files = true
+ao2_coop_debug = true
+ao2_coop_sync_trace = true
+ao2_coop_state_hash = 0
+ao2_coop_sync_dump = 0

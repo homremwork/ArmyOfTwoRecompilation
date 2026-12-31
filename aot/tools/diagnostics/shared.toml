@@ -1,0 +1,23 @@
+# Controlled simulation settings for both hosts.
+# Excludes renderer, identity, network endpoints and version checks.
+ao2_fps_unlock = true
+ao2_fps_unlock_mode = 2
+ao2_fps_target = 30
+ao2_decouple = true
+ao2_sim_hz = 30
+ao2_coop_no_extra_draws = true
+ao2_coop_step_slip = true
+ao2_interp_camera = false
+ao2_interp_captures = false
+ao2_interp_objects = false
+ao2_coop_input_auto = false
+ao2_coop_input_margin_ms = 50
+ao2_coop_force_lod = true
+ao2_coop_lod_scale = 2.0
+ao2_coop_ragdoll_pool_fix = true
+ao2_coop_whole_level_visibility = true
+ao2_coop_isolate_buoyancy_rand = true
+ao2_coop_block_streaming = false
+ao2_coop_sync_pool = false
+ao2_coop_god_mode = false
+ao2_game_language = "en"

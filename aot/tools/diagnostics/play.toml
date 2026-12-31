@@ -1,0 +1,6 @@
+# Managed PLAY capture in RAM.
+log_to_files = false
+ao2_coop_debug = false
+ao2_coop_sync_trace = false
+ao2_coop_state_hash = 0
+ao2_coop_sync_dump = 0
