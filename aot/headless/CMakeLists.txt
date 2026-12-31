@@ -54,3 +54,8 @@ target_include_directories(wait_test PRIVATE "${src}")
 target_link_libraries(wait_test PRIVATE Threads::Threads)
 add_test(NAME worker_wait COMMAND wait_test)
 set_tests_properties(worker_wait PROPERTIES TIMEOUT 10)
+
+add_executable(ao2_pair6 pair6.cpp "${src}/direct6.cpp" "${src}/det_log2.cpp")
+target_compile_options(ao2_pair6 PRIVATE -ffp-contract=off -fno-fast-math)
+target_link_libraries(ao2_pair6 PRIVATE ao2_lobby ao2_link)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tools/diagnostics" diagnostics)

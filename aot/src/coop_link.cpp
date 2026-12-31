@@ -130,6 +130,8 @@ namespace
   std::mutex g_mutex;
   SOCKET g_socket = INVALID_SOCKET;
   bool g_failed = false;
+  int g_role6 = -1; // 0 host, 1 partner. Published before BeginSession.
+  uint32_t DirectPeer() { return htonl(0xC0000200u + (g_role6 == 0 ? 2 : 1)); }
   uint32_t g_self = 0;
   uint32_t g_seq = 0;
   std::map<uint32_t, Peer> g_peers; // addresses this session's VDP sends to
@@ -259,6 +261,17 @@ namespace
   {
     for (const auto &[ip, peer] : g_peers)
     {
+      if (g_role6 >= 0)
+      {
+        // The helper may still have the previous session's bye in flight.
+        // Wrap only the private direct6 lane, leaving LAN wire sizes intact.
+        char packet[sizeof(uint32_t) + sizeof(message)];
+        uint32_t generation = htonl(g_session_id.load(std::memory_order_relaxed));
+        std::memcpy(packet, &generation, sizeof(generation));
+        std::memcpy(packet + sizeof(generation), &message, sizeof(message));
+        send(g_socket, packet, sizeof(packet), 0);
+        continue;
+      }
       sendto(g_socket, reinterpret_cast<const char *>(&message), sizeof(message), 0,
              reinterpret_cast<const sockaddr *>(&peer.address), sizeof(peer.address));
     }
@@ -335,7 +348,26 @@ namespace
       char datagram[sizeof(QualityMessage) + 1];
       sockaddr_in from{};
       AddressLength from_len = sizeof(from);
-      int n = recvfrom(g_socket, datagram, sizeof(datagram), 0,
+      int n;
+      if (g_role6 >= 0)
+      {
+        char packet[sizeof(uint32_t) + sizeof(datagram)];
+        n = recv(g_socket, packet, sizeof(packet), 0);
+        if (n >= 0)
+        {
+          uint32_t generation;
+          if (n < int(sizeof(generation))) continue;
+          std::memcpy(&generation, packet, sizeof(generation));
+          if (ntohl(generation) != g_session_id.load(std::memory_order_relaxed)) continue;
+          n -= sizeof(generation);
+          std::memcpy(datagram, packet + sizeof(generation), size_t(n));
+        }
+        from.sin_family = AF_INET;
+        from.sin_addr.s_addr = DirectPeer();
+        from.sin_port = htons(kPort);
+      }
+      else
+        n = recvfrom(g_socket, datagram, sizeof(datagram), 0,
                        reinterpret_cast<sockaddr *>(&from), &from_len);
       if (n < 0)
       {
@@ -444,8 +476,50 @@ namespace
 
 namespace ao2::coop::link
 {
+  bool ConfigureDirect6(bool host)
+  {
+    std::lock_guard lock(g_mutex);
+    if (g_socket != INVALID_SOCKET || network_session.load() || g_failed)
+      return false;
+    g_failed = true; // do not fall back to IPv4 on a partial setup
+    int role = host ? 0 : 1;
+    sockaddr_in6 local{};
+    local.sin6_family = AF_INET6;
+    local.sin6_addr = in6addr_loopback;
+    local.sin6_port = htons(36120 + role);
+    auto peer = local;
+    peer.sin6_port = htons(36220 + role);
+#ifdef _WIN32
+    SOCKET fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+#else
+    SOCKET fd = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
+#endif
+    if (fd == INVALID_SOCKET) return false;
+    int yes = 1;
+#ifdef _WIN32
+    u_long nonblocking = 1;
+    if (ioctlsocket(fd, FIONBIO, &nonblocking)) { closesocket(fd); return false; }
+    DWORD report = 0, bytes = 0;
+    WSAIoctl(fd, _WSAIOW(IOC_VENDOR, 12), &report, sizeof(report), nullptr, 0, &bytes, nullptr, nullptr);
+#endif
+    if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char *>(&yes), sizeof(yes)) ||
+        bind(fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) ||
+        connect(fd, reinterpret_cast<sockaddr *>(&peer), sizeof(peer)))
+    {
+      closesocket(fd);
+      return false;
+    }
+    g_role6 = role;
+    g_socket = fd;
+    g_self = (std::random_device{}() & 0x7FFFFFFEu) | 1u | (uint32_t(role) << 31);
+    g_self_id.store(g_self, std::memory_order_relaxed);
+    g_failed = false;
+    return true;
+  }
+
   void NoteGamePeer(uint32_t ip, uint16_t port)
   {
+    if (g_role6 >= 0 && ip != DirectPeer()) return;
     if (!ao2::coop::network_session.load(std::memory_order_acquire) ||
         g_game_peer.load(std::memory_order_relaxed) == ip)
     {
@@ -501,6 +575,15 @@ namespace ao2::coop::link
           break;
         }
       }
+    }
+    if (g_role6 >= 0)
+    {
+      sockaddr_in token{};
+      token.sin_family = AF_INET;
+      token.sin_addr.s_addr = DirectPeer();
+      token.sin_port = htons(kPort);
+      g_peers.emplace(DirectPeer(), Peer{token});
+      g_game_peer.store(DirectPeer(), std::memory_order_relaxed);
     }
     g_session_id.fetch_add(1, std::memory_order_release);
     network_session.store(true, std::memory_order_release);

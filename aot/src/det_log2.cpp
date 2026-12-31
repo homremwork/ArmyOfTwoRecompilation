@@ -108,3 +108,9 @@ extern "C" float ao2_legacy_det_log2f(float value) noexcept
   return DetLog2(value);
 }
 #endif
+
+// Admission compares the bits produced by the selected game polynomial.
+float Ao2DetLog2Canary(float value) noexcept
+{
+  return DetLog2(value);
+}

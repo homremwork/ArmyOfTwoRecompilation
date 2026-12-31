@@ -93,9 +93,13 @@ inline int WSAGetLastError() { return errno; }
 
 #ifndef AO2_STANDALONE_SERVER
 #include <rex/cvar.h>
+#include "coop_diagnostics.h"
+#include "direct6.h"
+#include "identity.h"
+#include <stdexcept>
 
 REXCVAR_DEFINE_STRING(ao2_net_mode, "steam", "Online",
-                      "Online play: steam (LAN / VPN with ao2_coop_server / ao2_coop_host, and Steam when it "
+                      "Online play: direct6 (authenticated native IPv6 pair), steam (LAN / VPN with ao2_coop_server / ao2_coop_host, and Steam when it "
                       "runs, ao2_steam), lan (the same without Steam) or openportroid (the OpenPortroid server, "
                       "ao2_openportroid_server: anyone on the internet, no VPN or open ports; no Steam).");
 REXCVAR_DEFINE_STRING(ao2_openportroid_server, ao2::opnet::kDefaultServer, "Online",
@@ -562,6 +566,12 @@ namespace ao2::ea
         tunneled_ = true;
         key_ = key;
       }
+      void SetDirect6(bool partner, uint64_t xuid)
+      {
+        peer_ip_ = htonl(partner ? 0xC0000202u : 0xC0000201u);
+        local_ip_ = htonl(0xC0000201u);
+        expected_xuid_ = xuid;
+      }
       bool closed() const { return closed_; }
       const std::string &name() const { return name_; }
 
@@ -570,6 +580,7 @@ namespace ao2::ea
       virtual void KeepAlive() {}
       virtual void OnClose() {}
 
+      uint64_t expected_xuid_ = 0;
       SOCKET socket_;
       const char *kind_;
       uint32_t peer_ip_ = 0;
@@ -706,6 +717,11 @@ namespace ao2::ea
           }
 #endif
           std::string xuid = Get(p.fields, "xuid", "1");
+          if (expected_xuid_ && xuid != std::to_string(expected_xuid_))
+          {
+            Log("Direct6 refused an unregistered FESL identity");
+            return;
+          }
           uint64_t uid = ToU64(xuid, 1) & 0x7FFFFFFF;
           {
             std::lock_guard lock(state().mutex);
@@ -867,7 +883,9 @@ namespace ao2::ea
           // LKEY = "AO2LKEY<userId>" (FESL login).
           std::string lkey = Get(f, "LKEY");
           size_t at = lkey.rfind("LKEY");
-          uid_ = at == std::string::npos ? 0 : ToU64(lkey.substr(at + 4));
+          uint64_t login = at == std::string::npos ? 0 : ToU64(lkey.substr(at + 4));
+          if (expected_xuid_ && login != (expected_xuid_ & 0x7FFFFFFFu)) return;
+          uid_ = login;
           {
             std::lock_guard lock(st.mutex);
             auto it = st.names.find(uid_);
@@ -2102,6 +2120,60 @@ namespace ao2::ea
     return ok;
   }
 
+  bool StartDirect6(uint64_t host_xuid, uint64_t partner_xuid)
+  {
+    constexpr uint16_t services[] = {kFeslPort, kTheaterPort, kMessengerPort};
+    if (!host_xuid || !partner_xuid || !((host_xuid ^ partner_xuid) & 0x7fffffffu))
+      return false;
+    std::vector<SOCKET> sockets;
+    for (int i = 0; i < 6; ++i)
+    {
+      sockaddr_in6 addr{};
+      addr.sin6_family = AF_INET6;
+      addr.sin6_addr = in6addr_loopback;
+      addr.sin6_port = htons(services[i % 3] + (i >= 3 ? 200 : 0));
+      SOCKET s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+      if (s != INVALID_SOCKET) sockets.push_back(s);
+      int yes = 1;
+#ifndef _WIN32
+      if (s != INVALID_SOCKET) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#endif
+      if (s == INVALID_SOCKET ||
+          setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char *>(&yes), sizeof(yes)) ||
+          bind(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) || listen(s, 4))
+      {
+        for (auto fd : sockets) closesocket(fd);
+        return false;
+      }
+    }
+    for (int i = 0; i < 6; ++i)
+    {
+      std::thread([s = sockets[i], i, host_xuid, partner_xuid] {
+        for (;;)
+        {
+          SOCKET c = accept(s, nullptr, nullptr);
+          if (c == INVALID_SOCKET) break;
+#ifndef _WIN32
+          if (c >= FD_SETSIZE) { closesocket(c); continue; }
+#endif
+          static std::atomic<int> active{0};
+          if (active.fetch_add(1) >= 24) { --active; closesocket(c); continue; }
+          int yes = 1;
+          setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&yes), sizeof(yes));
+          std::shared_ptr<Conn> conn;
+          if (i % 3 == 0) conn = std::make_shared<FeslConn>(c);
+          if (i % 3 == 1) conn = std::make_shared<TheaterConn>(c, i < 3);
+          if (i % 3 == 2) conn = std::make_shared<MessengerConn>(c);
+          conn->SetDirect6(i >= 3, i >= 3 ? partner_xuid : host_xuid);
+          std::thread([conn] { conn->Run(); --active; }).detach();
+        }
+        closesocket(s);
+      }).detach();
+    }
+    g_own_server = true;
+    return true;
+  }
+
   bool OwnServerRunning()
   {
     return g_own_server;
@@ -2303,7 +2375,7 @@ namespace ao2::ea
   std::string NetMode()
   {
     std::string mode = REXCVAR_GET(ao2_net_mode);
-    return mode == "openportroid" || mode == "lan" ? mode : "steam";
+    return mode == "openportroid" || mode == "lan" || mode == "direct6" ? mode : "steam";
   }
 
   namespace
@@ -2354,6 +2426,24 @@ namespace ao2::ea
 #ifdef _WIN32
     WSADATA wsa = {};
     WSAStartup(MAKEWORD(2, 2), &wsa); // host names are looked up before the server starts
+#endif
+    if (NetMode() == "direct6")
+    {
+      const bool host = REXCVAR_GET(ao2_coop_server);
+      auto flag = [](const char *name) { return rex::cvar::GetFlagByName(name); };
+      if (flag("net_loop6_role") != (host ? "host" : "partner") || flag("net_loop6_bridge") != "true" ||
+          flag("net_discovery_port") != "36020" || !flag("net_bind_ip").empty() ||
+          !identity::Ready() || !REXCVAR_GET(ao2_coop_host).empty())
+        throw std::runtime_error("direct6 requires matching role, bridge, default discovery port and identity");
+      rex::cvar::SetFlagByName("net_title_server_ip", "192.0.2.1");
+      if (flag("net_title_server_ip") != "192.0.2.1")
+        throw std::runtime_error("direct6 failed to select the local EA service token");
+      direct6::Admit(host, identity::OwnXuid(), flag("net_gamertag"), diagnostics::SharedSettings());
+      return;
+    }
+#if defined(__linux__)
+    if (NetMode() == "openportroid")
+      throw std::runtime_error("This Linux build supports LAN or direct6 only");
 #endif
     if (NetMode() == "openportroid")
     {

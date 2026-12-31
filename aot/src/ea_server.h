@@ -12,6 +12,9 @@ namespace ao2::ea
   // --ao2_coop_server=true, starts the built-in FESL / Theater / Messenger
   // server in this process. Call once at startup, before the game goes online.
   void Start();
+  // Six IPv6 loopback endpoints. Guest clients and authenticated remote
+  // service streams enter on different ports with fixed session identities.
+  bool StartDirect6(uint64_t host_xuid, uint64_t partner_xuid);
 
   // The server alone (also used by the standalone ao2_lobby_server.exe):
   // listens on TCP 18480, 18485 and 13505 on all interfaces. False when a
