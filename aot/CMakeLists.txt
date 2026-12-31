@@ -267,6 +267,7 @@ endif()
 # have a different contract. Do not mix the two math profiles in one session.
 option(AO2_LEGACY_LOG2F "Route Linux legacy SDK log2f calls to DetLog2" OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND AO2_LEGACY_LOG2F)
+    set_property(SOURCE src/det_log2.cpp APPEND PROPERTY COMPILE_DEFINITIONS AO2_DIRECT6_LOG2=1)
     target_compile_options(armyoftworecomp PRIVATE -ffp-contract=off)
     if(TARGET armyoftworecomp_recomp)
         target_compile_definitions(armyoftworecomp_recomp PRIVATE AO2_LEGACY_LOG2F=1)

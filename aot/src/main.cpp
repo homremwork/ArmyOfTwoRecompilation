@@ -4,6 +4,11 @@
 
 #include "armyoftworecomp_app.h"
 
+std::unique_ptr<rex::ui::WindowedApp> ArmyoftworecompApp::Create(rex::ui::WindowedAppContext &ctx)
+{
+  return std::unique_ptr<ArmyoftworecompApp>(new ArmyoftworecompApp(ctx, "armyoftworecomp", PPCImageConfig));
+}
+
 REX_DEFINE_APP(armyoftworecomp, ArmyoftworecompApp::Create)
 
 #if defined(_WIN32) && defined(_M_X64)

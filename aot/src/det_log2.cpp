@@ -109,6 +109,17 @@ extern "C" float ao2_legacy_det_log2f(float value) noexcept
 }
 #endif
 
+bool Ao2DirectMathEnabled() noexcept
+{
+#if defined(_WIN32)
+  return g_patched;
+#elif defined(AO2_DIRECT6_LOG2)
+  return true;
+#else
+  return false;
+#endif
+}
+
 // Admission compares the bits produced by the selected game polynomial.
 float Ao2DetLog2Canary(float value) noexcept
 {

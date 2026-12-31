@@ -6,6 +6,8 @@ will fail at the generated include. Aggregate only the successful objects.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+import re
 from pathlib import Path
 import shlex
 import subprocess as sp
@@ -15,7 +17,10 @@ p.add_argument("build", type=Path)
 p.add_argument("dest", type=Path)
 p.add_argument("-j", "--jobs", type=int, default=2)
 p.add_argument("--without-title", action="store_true", help="expect exactly the missing init header")
+p.add_argument("--audit", type=Path, help="directory with the pinned SDK .so and .a libraries")
 args = p.parse_args()
+if args.audit and not args.without_title:
+    p.error("--audit is specific to the titleless Linux build")
 out = args.dest.resolve()
 out.mkdir(parents=True, exist_ok=True)
 root = Path(__file__).resolve().parents[1] / "src"
@@ -42,6 +47,17 @@ with ThreadPoolExecutor(args.jobs) as pool:
 files = [obj for _, obj, _ in results if obj]
 failed = {name: msg for name, obj, msg in results if not obj}
 print(f"Compiled {len(files)}/{len(results)}. Failed", sorted(failed))
+main = next(e for e in entries if Path(e["file"]).name == "main.cpp")
+if args.without_title:
+    # Parse real setup and shutdown code and retain the actual cvar
+    # definitions. The generated-image constructor lives in main.cpp.
+    app = out / "app.o"
+    command = shlex.split(main["command"])
+    command[command.index("-o") + 1] = str(app)
+    i = command.index(main["file"])
+    command[i:i+1] = ["-x", "c++", "-Wno-pragma-once-outside-header", str(root / "armyoftworecomp_app.h")]
+    sp.run(command, cwd=main["directory"], check=True)
+    files.append(app)
 if files:
     partial = out / "host.o"
     sp.run(["ld", "-r", "-o", partial, *files], check=True)
@@ -52,3 +68,19 @@ if args.without_title:
         raise SystemExit("Unexpected result. Inspect the corresponding compiler logs.")
 elif failed:
     raise SystemExit(1)
+
+if args.audit:
+    lib = args.audit.resolve()
+    # Ask the normal executable linker to report what is still missing.
+    # This command must fail. Do not ignore or supply any guest symbol.
+    command = [shlex.split(main["command"])[0], "-mcmodel=large", "-Wl,--no-relax",
+               "-o", out / "audit-only", partial, "-pthread", lib / "librexruntime.so",
+               "-lcrypto", "-ldl", lib / "libspdlog.a", lib / "libfmt.a", lib / "libSDL3.a", "-lm"]
+    test = sp.run(command, text=True, capture_output=True, env=dict(os.environ, LC_ALL="C"))
+    (out / "link.txt").write_text(test.stderr)
+    symbols = set(re.findall(r"undefined reference to .([^']+)'", test.stderr))
+    host = {s for s in symbols if s != "main" and not re.fullmatch(r"(?:__imp__)?sub_[0-9A-Fa-f]+", s)}
+    if not test.returncode or host or "main" not in symbols or len(symbols) < 2:
+        print("Additional unresolved symbols", sorted(host))
+        raise SystemExit("Unexpected linker result. Inspect link.txt (GNU ld required).")
+    print(f"Expected link failure: main and {len(symbols)-1} guest references. Review link.txt.")

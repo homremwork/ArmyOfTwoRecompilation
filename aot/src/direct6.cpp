@@ -3,6 +3,9 @@
 #include "direct6.h"
 #include "coop_link.h"
 #include "det_math.h"
+#include "coop_diagnostics.h"
+#include <thread>
+#include <algorithm>
 #include "ea_server.h"
 
 #ifdef _WIN32
@@ -27,6 +30,7 @@
 #include <xmmintrin.h>
 #endif
 
+bool Ao2DirectMathEnabled() noexcept;
 float Ao2DetLog2Canary(float) noexcept;
 
 namespace
@@ -68,6 +72,9 @@ namespace
     }
   };
 
+  Control control;
+  std::jthread monitor;
+
   // Compare exact finite words rather than decimal floats. Send the mode
   // separately so a differing rounding/flush policy cannot pass by accident.
   std::string Canaries()
@@ -106,10 +113,19 @@ namespace
 
 void ao2::direct6::Admit(bool host, uint64_t xuid, std::string_view name, std::string_view settings)
 {
-  if (name.empty() || name.size() > 64 || !xuid || !(xuid & 0x7fffffffu) ||
+#ifndef AO2_STANDALONE_SERVER
+  if (!Ao2DirectMathEnabled())
+    throw std::runtime_error("direct6 requires the legacy deterministic log2f path");
+#endif
+  auto allowed = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '-' || c == '_';
+  };
+  if (name.empty() || name.size() > 15 || !std::all_of(name.begin(), name.end(), allowed) ||
+      !xuid || !(xuid & 0x7fffffffu) ||
       settings.empty() || settings.size() > 4096)
     throw std::runtime_error("direct6 requires a unique player, identity and verified play or trace profile");
-  static Control control;
+
   if (control.fd != decltype(control.fd)(-1))
     throw std::runtime_error("direct6 already initialized");
   control.fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
@@ -147,4 +163,33 @@ void ao2::direct6::Admit(bool host, uint64_t xuid, std::string_view name, std::s
   coop::link::SetLocalSettings({true, 30, host});
   control.Write("R");
   if (control.Read(1) != "G") throw std::runtime_error("direct6 peer is not ready");
+#ifndef AO2_STANDALONE_SERVER
+  monitor = std::jthread([](std::stop_token stop) {
+    while (!stop.stop_requested())
+    {
+      fd_set inputs;
+      FD_ZERO(&inputs);
+#ifndef _WIN32
+      if (control.fd >= FD_SETSIZE) break;
+#endif
+      FD_SET(control.fd, &inputs);
+      timeval timeout{1, 0};
+      if (select(int(control.fd) + 1, &inputs, nullptr, nullptr, &timeout) != 0) break;
+    }
+    if (!stop.stop_requested())
+    {
+      diagnostics::Disconnect();
+      std::fputs("Direct IPv6 transport ended. Preserve diagnostics and restart both peers.\n", stderr);
+    }
+  });
+#endif
+}
+
+void ao2::direct6::Stop()
+{
+  if (monitor.joinable())
+  {
+    monitor.request_stop();
+    monitor.join();
+  }
 }

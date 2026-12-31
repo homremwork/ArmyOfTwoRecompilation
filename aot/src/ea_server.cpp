@@ -866,8 +866,14 @@ namespace ao2::ea
           }
         }
 #endif
+        // Search is the only join path inside the closed pair. The normal
+        // private-lobby override would make the session invisible without
+        // the optional invitation service.
+        if (expected_xuid_ && own_game_ && (p.type == "CGAM" || p.type == "UGAM"))
+          Set(f, "B-U-Private", "0");
         std::string tid = Get(f, "TID", "0");
         const std::string &t = p.type;
+        if (expected_xuid_ && t != "CONN" && t != "USER" && t != "PING" && !uid_) return;
         auto &st = state();
 
         if (t == "CONN")
@@ -933,9 +939,9 @@ namespace ao2::ea
         }
         else if (t == "CGAM")
         {
-          if (kCoopOnly && !IsCoopLobby(f))
+          if ((expected_xuid_ && !own_game_) || ((kCoopOnly || expected_xuid_) && !IsCoopLobby(f)))
           {
-            Log("OpenPortroid rejected a non-co-op lobby from %s", name_.c_str());
+            Log("Refused incompatible lobby creation from %s", name_.c_str());
             SendT("CGAM", {{"TID", tid}, {"LID", Get(f, "LID", "1")}}, "jden");
             return;
           }
@@ -2436,6 +2442,10 @@ namespace ao2::ea
           !identity::Ready() || !REXCVAR_GET(ao2_coop_host).empty())
         throw std::runtime_error("direct6 requires matching role, bridge, default discovery port and identity");
       rex::cvar::SetFlagByName("net_title_server_ip", "192.0.2.1");
+      char xuid[17];
+      std::snprintf(xuid, sizeof(xuid), "%016llX", (unsigned long long)identity::OwnXuid());
+      if (flag("net_xuid") != xuid || flag("net_title_server_port") != "0")
+        throw std::runtime_error("direct6 requires the player's persistent XUID and default service port");
       if (flag("net_title_server_ip") != "192.0.2.1")
         throw std::runtime_error("direct6 failed to select the local EA service token");
       direct6::Admit(host, identity::OwnXuid(), flag("net_gamertag"), diagnostics::SharedSettings());

@@ -23,6 +23,7 @@
 #include "debug_tools.h"
 #include "dlc_folder.h"
 #include "coop_diagnostics.h"
+#include "direct6.h"
 #include "coop_invite.h"
 #include "coop_net_status.h"
 #include "ea_server.h"
@@ -60,12 +61,8 @@ class ArmyoftworecompApp : public rex::ReXApp
 public:
   using rex::ReXApp::ReXApp;
 
-  static std::unique_ptr<rex::ui::WindowedApp> Create(
-      rex::ui::WindowedAppContext &ctx)
-  {
-    return std::unique_ptr<ArmyoftworecompApp>(new ArmyoftworecompApp(ctx, "armyoftworecomp",
-                                                                                  PPCImageConfig));
-  }
+  // Constructed in main.cpp, the only unit requiring the generated image.
+  static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext &ctx);
 
   void OnPreSetup(rex::RuntimeConfig &config) override
   {
@@ -201,6 +198,7 @@ public:
 
   void OnShutdown() override
   {
+    ao2::direct6::Stop();
     ao2::diagnostics::Stop();
 #ifdef AO2_LINUX_VULKAN
     ao2::host::Detach();
