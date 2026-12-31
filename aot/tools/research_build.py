@@ -145,6 +145,8 @@ def audit(args, after_codegen):
                                       "-ffast-math", "-ffp-contract=fast", "/fp:fast"))
                         for s in options), f"Unsafe build flags in {path}")
         expected = {"-ffp-contract=off", "-fno-fast-math"}
+        if args.debug_host and group == "host" and "CMakeFiles/armyoftworecomp.dir/" in row["command"]:
+            expected.update(("-Og", "-g"))
         if group != "sdk":
             expected.add("-march=" + args.arch)
         require(expected.issubset(options), f"Missing {expected.difference(options)} in {path}")
@@ -185,6 +187,8 @@ def configure(args, overlay, after_codegen=False):
             "AO2_CODEGEN_DIR": (out / "generated/default").as_posix(),
             "AO2_CODEGEN_MANIFEST": (out / "armyoftworecomp_manifest.toml").as_posix(),
         })
+        if args.debug_host:
+            config["AO2_DEBUG_HOST"] = "ON"
         if args.llvm_mingw:
             config.pop("CMAKE_C_COMPILER")
             config.pop("CMAKE_CXX_COMPILER")
@@ -227,6 +231,7 @@ def main():
     parser.add_argument("--prepare", action="store_true", help="apply the overlay once on a clean SDK")
     parser.add_argument("--configure-only", action="store_true")
     parser.add_argument("--arch", choices=["x86-64-v2", "x86-64-v3"], default="x86-64-v3")
+    parser.add_argument("--debug-host", action="store_true", help="use -Og -g on application host units")
     parser.add_argument("--direct6-python", type=Path,
                         help="include optional direct6 CTests with this Python environment")
     parser.add_argument("-j", "--jobs", type=int, default=2)
@@ -234,6 +239,7 @@ def main():
     require(sys.platform in ("linux", "win32") and platform.machine().lower() in ("amd64", "x86_64"),
             "Requires native Linux or Windows x86-64")
     require(args.jobs > 0, "Use a positive job count")
+    require(not args.debug_host or args.action != "headless", "Host debugging requires the SDK")
     cross = args.llvm_mingw is not None
     require(bool(args.linux_build) == (cross and args.action == "game"),
             "--linux-build is required only when cross-building the Windows game")

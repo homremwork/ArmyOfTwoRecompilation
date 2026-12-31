@@ -23,16 +23,28 @@ def layout(out, version, roots):
     return paths
 
 
-def pair_id(folder, target, arch, clang):
+def pair_id(folder, target, arch, clang, debug_host):
     record = folder / manifest.NAME
     if not record.exists():
         return manifest.seal(REPO, folder, clang, target)
     doc = json.loads(record.read_text())
     contract = manifest.contract(REPO, folder, clang, target)
-    if (contract != doc["contract"] or contract["cpu"] != arch or
+    if (contract != doc["contract"] or contract["cpu"] != arch or contract["debug_host"] != debug_host or
             Path(doc["assets"]) != (REPO / "aot/assets").resolve()):
         raise ValueError(f"stale {target} seal, choose a new version")
     return manifest.verify(record, target)
+
+
+def check_cache(a):
+    from portable_runtime import artifacts, cached
+    for name, item in artifacts():
+        cached(a.runtime_cache / name, item)
+
+
+def pack_player(transfer, pair, receipt, a):
+    import windows_portable
+    windows_portable.game(transfer, pair, receipt, a.version, a.runtime_cache, a.windows_sdk,
+                          a.toolchain, a.out / "windows-zips" / (a.version + ".zip"))
 
 
 def main():
@@ -44,6 +56,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="private build root outside the checkouts")
     parser.add_argument("--version", required=True, help="new pair name, e.g. r01")
     parser.add_argument("--arch", choices=("x86-64-v2", "x86-64-v3"), default="x86-64-v3")
+    parser.add_argument("--debug-host", action="store_true", help="use -Og -g on the port's host C++ on both PCs")
+    parser.add_argument("--runtime-cache", type=Path, help="offline Windows runtime cache for game packaging")
     parser.add_argument("--prepare", action="store_true", help="configure two pristine SDK clones once")
     parser.add_argument("--direct6-python", type=Path, help="venv Python for smoke CTests")
     parser.add_argument("-j", "--jobs", type=int, default=2)
@@ -52,7 +66,7 @@ def main():
     if sys.platform != "linux" or a.jobs < 1:
         parser.error("use Linux and a positive job count")
     if smoke:
-        if a.prepare or a.linux_sdk or a.windows_sdk or a.arch != "x86-64-v3":
+        if a.prepare or a.linux_sdk or a.windows_sdk or a.debug_host or a.runtime_cache or a.arch != "x86-64-v3":
             parser.error("smoke builds standalone tools with fixed flags, omit SDK and architecture options")
     elif not (a.linux_sdk and a.windows_sdk) or a.direct6_python or (a.prepare and a.action != "configure"):
         parser.error("provide both SDKs, use --prepare only with configure and --direct6-python only with smoke")
@@ -67,6 +81,14 @@ def main():
     linux, windows, transfer = layout(a.out.resolve(), a.version, roots)
     if a.action == "game" and transfer.exists():
         parser.error("transfer already exists, choose another version")
+    if a.action == "game":
+        a.runtime_cache = a.runtime_cache or (a.out / "windows-runtime-cache")
+        if (a.out / "windows-zips" / (a.version + ".zip")).exists():
+            parser.error("ZIP already exists, choose another version")
+        try:
+            check_cache(a)
+        except ValueError as exc:
+            parser.error(f"{exc}. Run portable_runtime.py fetch --cache {a.runtime_cache} on Linux.")
     env = dict(os.environ, CC=str(tc / "bin/clang"), CXX=str(tc / "bin/clang++"))
     triple = sp.check_output([env["CXX"], "-dumpmachine"], text=True).strip()
     if not re.fullmatch(r"x86_64-.*linux-gnu", triple):
@@ -91,6 +113,8 @@ def main():
         return
     action = "probes" if a.action == "configure" else a.action
     extra = ["--configure-only"] if a.action == "configure" else []
+    if a.debug_host:
+        extra.append("--debug-host")
     if a.prepare:
         extra.append("--prepare")
     pairs = []
@@ -104,7 +128,7 @@ def main():
         if (folder / "build-clang.txt").read_text().strip() != versions[0]:
             raise ValueError(f"{target} compiler changed, choose a fresh output")
         if action == "game":
-            pairs.append(pair_id(folder, target, a.arch, int(versions[0].split(".")[0])))
+            pairs.append(pair_id(folder, target, a.arch, int(versions[0].split(".")[0]), a.debug_host))
         print(f"{target} {a.action} passed in {folder}", flush=True)
     if action == "game":
         if pairs[0] != pairs[1]:
@@ -112,6 +136,7 @@ def main():
         receipt, installer = package_windows.export(windows, transfer, REPO, pairs[0])
         print(f"Private transfer {transfer}\nPair ID {pairs[0]}\nReceipt SHA-256 {receipt}\n"
               f"Installer SHA-256 {installer}")
+        pack_player(transfer, pairs[0], receipt, a)
 
 
 if __name__ == "__main__":

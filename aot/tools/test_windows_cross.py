@@ -36,9 +36,12 @@ class BuildPair(unittest.TestCase):
               patch.object(sp, "check_output", side_effect=["x86_64-unknown-linux-gnu", "23.1.8", "23.1.8"]),
               patch.object(sp, "run", side_effect=fake_build),
               patch.object(build_pair, "pair_id", side_effect=pairs),
+              patch.object(build_pair, "check_cache"),
+              patch.object(build_pair, "pack_player") as player,
               patch.object(build_pair.package_windows, "export", return_value=("receipt", "installer")) as export,
               contextlib.redirect_stdout(io.StringIO())):
             self.export = export
+            self.player = player
             build_pair.main()
 
     def test_build_order(self):
@@ -49,12 +52,21 @@ class BuildPair(unittest.TestCase):
         self.assertEqual(b[b.index("--linux-build") + 1], self.linux)
         self.assertEqual(b[b.index("--llvm-mingw") + 1], self.root / "compiler")
         self.export.assert_called_once_with(self.windows, self.transfer, build_pair.REPO, "same")
+        self.assertEqual(self.player.call_args.args[:3], (self.transfer, "same", "receipt"))
         self.assertFalse((self.linux.parent / "active.txt").exists())
 
     def test_differing_pair_blocks_export(self):
         with self.assertRaisesRegex(ValueError, "pair mismatch"):
             self.drive(["one", "two"])
         self.export.assert_not_called()
+        self.player.assert_not_called()
+
+    def test_debug_host_policy_on_both_targets(self):
+        self.args.append("--debug-host")
+        self.drive(["debug", "debug"])
+        self.assertEqual(len(self.commands), 2)
+        for cmd in self.commands:
+            self.assertIn("--debug-host", cmd)
 
     def test_refuse_shared_sdk(self):
         self.args[-1] = self.args[-3]

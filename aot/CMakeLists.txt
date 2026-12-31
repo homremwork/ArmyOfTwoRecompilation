@@ -323,10 +323,16 @@ endif()
 
 # Line tables for the port's own code too (profiling with tools/sampler.py
 # --lines; no effect on the generated code).
+option(AO2_DEBUG_HOST "Keep guest and SDK optimized, use -Og and debug info on the host" OFF)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(AO2_CXX_SOURCES ${ARMYOFTWORECOMP_SOURCES})
     list(FILTER AO2_CXX_SOURCES INCLUDE REGEX "\\.cpp$")
-    set_source_files_properties(${AO2_CXX_SOURCES} PROPERTIES COMPILE_OPTIONS "-gline-tables-only")
+    if(AO2_DEBUG_HOST)
+        # Also cover late target_sources additions such as the Linux identity adapter.
+        target_compile_options(armyoftworecomp PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Og;-g>")
+    else()
+        set_source_files_properties(${AO2_CXX_SOURCES} PROPERTIES COMPILE_OPTIONS "-gline-tables-only")
+    endif()
     set_property(SOURCE src/direct6.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
 endif()
 

@@ -98,7 +98,7 @@ def contract(repo, folder, clang, platform=HOST):
         raise ValueError("unexpected build or SDK configuration")
     cpu = flags["AO2_CPU_ARCH"]
     return dict(schema=1, title="4541084C", media="7E3E9BEA", update="0.0.2.1",
-                sdk=SDK, tree=tree, cpu=cpu, clang=clang,
+                sdk=SDK, tree=tree, cpu=cpu, clang=clang, debug_host=flags.get("AO2_DEBUG_HOST") == "ON",
                 emitted=generated_hash(generated), **asset_hashes(data),
                 math="legacy-log2-dot-v1", transport="direct6-v1")
 
@@ -124,6 +124,7 @@ def verify_record(doc, folder, platform):
             data["title"] != "4541084C" or data["media"] != "7E3E9BEA" or
             data["cpu"] not in ("x86-64-v2", "x86-64-v3") or data["math"] != "legacy-log2-dot-v1" or
             type(data["clang"]) is not int or data["clang"] < 19 or
+            type(data.get("debug_host", False)) is not bool or
             not re.fullmatch("[0-9a-f]{40}", data["tree"]) or
             not all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in ("image", "patch", "assets", "emitted"))):
         raise ValueError("unsupported contract")
