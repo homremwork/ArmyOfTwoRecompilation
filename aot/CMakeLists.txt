@@ -228,6 +228,12 @@ endif()
 rexglue_setup_target(armyoftworecomp GPU_PLUGINS ${AO2_PLUGINS})
 if(AO2_LINUX_VULKAN)
     target_compile_definitions(armyoftworecomp PRIVATE AO2_LINUX_VULKAN)
+    # The source SDK embeds ImGui in rexruntime without exporting its
+    # include path to applications. Reuse those headers and the existing ABI.
+    if(TARGET imgui)
+        target_include_directories(armyoftworecomp PRIVATE
+            "$<TARGET_PROPERTY:imgui,INTERFACE_INCLUDE_DIRECTORIES>")
+    endif()
     if(TARGET rexgpu-native)
         target_compile_definitions(armyoftworecomp PRIVATE AO2_HAS_NATIVE_VULKAN)
     endif()
