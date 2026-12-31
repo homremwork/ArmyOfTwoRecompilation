@@ -78,8 +78,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
+#else
+#include <ctime>
+#endif
 
 #include <imgui.h>
 
@@ -579,6 +583,7 @@ namespace
     return wet;
   }
 
+#ifdef _WIN32
   std::vector<uint8_t> MakeUnlockSound(double volume)
   {
     constexpr double kSeconds = 1.0;
@@ -667,6 +672,8 @@ namespace
     }
     PlaySoundW(reinterpret_cast<LPCWSTR>(sound.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
   }
+
+#endif
 
   // One toast `t` seconds after it showed; false when it is over.
   bool DrawToast(const Toast &toast, float t)
@@ -806,10 +813,12 @@ namespace
       }
       toast = g_toasts.front();
     }
+#ifdef _WIN32
     if (ring)
     {
       PlayUnlockSound();
     }
+#endif
     if (DrawToast(toast, float(now - toast.start)))
     {
       return true;
@@ -850,14 +859,22 @@ namespace
     {
       return {};
     }
+    char text[16];
+#ifdef _WIN32
     FILETIME utc{DWORD(filetime), DWORD(filetime >> 32)}, local;
     SYSTEMTIME st;
     if (!FileTimeToLocalFileTime(&utc, &local) || !FileTimeToSystemTime(&local, &st))
     {
       return {};
     }
-    char text[16];
     std::snprintf(text, sizeof(text), "%02u.%02u.%04u", unsigned(st.wDay), unsigned(st.wMonth), unsigned(st.wYear));
+#else
+    // FILETIME is in 100 ns units since 1601-01-01 UTC.
+    std::time_t seconds = int64_t(filetime / 10000000) - 11644473600LL;
+    std::tm local{};
+    if (!localtime_r(&seconds, &local) || !std::strftime(text, sizeof(text), "%d.%m.%Y", &local))
+      return {};
+#endif
     return text;
   }
 

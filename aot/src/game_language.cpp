@@ -40,7 +40,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <iconv.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -51,6 +56,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -107,7 +113,7 @@ namespace ao2::lang
     struct OwnText
     {
       const char *code, *dir, *name;
-      UINT codepage;
+      unsigned codepage;
     };
     constexpr OwnText kOwnText[] = {
         {"ru", "rus", "Russian", 1251},
@@ -115,8 +121,9 @@ namespace ao2::lang
     };
 
     // UTF-8 to `codepage` ('?' for what it does not have).
-    std::string ToCodePage(const std::string &utf8, UINT codepage)
+    std::string ToCodePage(const std::string &utf8, unsigned codepage)
     {
+#ifdef _WIN32
       int wide = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), int(utf8.size()), nullptr, 0);
       std::wstring w(size_t(wide), L'\0');
       MultiByteToWideChar(CP_UTF8, 0, utf8.data(), int(utf8.size()), w.data(), wide);
@@ -124,6 +131,35 @@ namespace ao2::lang
       std::string out(size_t(narrow), '\0');
       WideCharToMultiByte(codepage, 0, w.data(), wide, out.data(), narrow, "?", nullptr);
       return out;
+#else
+      // The title reads single-byte text. A rejected UTF-8 scalar expands to
+      // exactly one replacement, matching the Windows conversion above.
+      std::string out(utf8.size(), '\0');
+      auto cd = iconv_open(codepage == 1251 ? "CP1251" : "CP1252", "UTF-8");
+      if (cd == (iconv_t)-1)
+        throw std::runtime_error("Missing legacy code-page conversion");
+      char *input = const_cast<char *>(utf8.data());
+      char *output = out.data();
+      size_t remaining = utf8.size(), space = out.size();
+      while (remaining && iconv(cd, &input, &remaining, &output, &space) == size_t(-1))
+      {
+        if (!space || (errno != EILSEQ && errno != EINVAL))
+        {
+          iconv_close(cd);
+          throw std::runtime_error("Game text conversion failed");
+        }
+        *output++ = '?';
+        --space;
+        do
+        {
+          ++input;
+          --remaining;
+        } while (remaining && (static_cast<unsigned char>(*input) & 0xC0) == 0x80);
+      }
+      iconv_close(cd);
+      out.resize(out.size() - space);
+      return out;
+#endif
     }
 
     // An .int's lines: (section, key, how many times the key came before in
@@ -163,7 +199,7 @@ namespace ao2::lang
     // Our values of an .int, in the language's code page:
     // localization\<dir>\<name>, then localization\<dir>\dlc\<name> (the
     // strings only the downloadable content's copy of the file has).
-    std::map<Key, std::string> OwnValues(const fs::path &own_dir, UINT codepage, const std::string &name)
+    std::map<Key, std::string> OwnValues(const fs::path &own_dir, unsigned codepage, const std::string &name)
     {
       std::map<Key, std::string> values;
       for (const fs::path &path : {own_dir / name, own_dir / "dlc" / name})
@@ -389,11 +425,13 @@ namespace ao2::lang
         if (values.empty() || !ReadFile(it->path(), english))
           continue;
         std::string merged = Merge(english, values, translated);
+#ifndef AO2_LINUX_VULKAN
         if (ao2::prompts::Enabled())
         {
           int prompts = 0; // PressStart and the tutorials' buttons, as in Coalesced (keyboard_prompts.cpp)
           merged = ao2::prompts::RewriteIniText(merged, false, prompts);
         }
+#endif
         fs::path out_dir = overlay_root / it->path().parent_path().filename();
         fs::create_directories(out_dir, ec);
         fs::path out = out_dir / name;
@@ -589,10 +627,12 @@ namespace ao2::lang
         if (!ReadFile(it->path(), text))
           continue;
         text = RenameMenus(text, "en", renamed);
+#ifndef AO2_LINUX_VULKAN
         // Its own [Shell_MainMenu] PressStart ("Press START") replaces Coalesced's: the title screen showed
         // no key with the DLC installed (the Russian overlay is translated, its line has the button).
         if (ao2::prompts::Enabled())
           text = ao2::prompts::RewriteIniText(text, true, renamed);
+#endif
         if (!renamed)
           continue;
         fs::path out_dir = overlay_root / it->path().parent_path().filename();
@@ -628,9 +668,17 @@ namespace ao2::lang
     for (const Language &language : kLanguages)
       for (const char *name : language.names)
         if (value == name)
+        {
+#ifdef AO2_LINUX_VULKAN
+          // The Cyrillic atlas uses Windows GDI. No replacement is installed.
+          if (std::strcmp(language.code, "ru") == 0)
+            return "en";
+#endif
           return language.code;
+        }
     if (value != "auto")
       REXLOG_WARN("game_language: unknown ao2_game_language '{}', auto", value);
+#ifdef _WIN32
     switch (PRIMARYLANGID(GetUserDefaultUILanguage()))
     {
     case LANG_RUSSIAN:
@@ -648,6 +696,10 @@ namespace ao2::lang
     default:
       return "en";
     }
+#else
+    // A stable default across hosts regardless of the desktop locale.
+    return "en";
+#endif
   }
 
   bool Russian() { return std::strcmp(Code(), "ru") == 0; }
@@ -676,11 +728,18 @@ namespace ao2::lang
     for (const OwnText &t : kOwnText)
       if (std::strcmp(Code(), t.code) == 0)
         own = &t;
+#ifndef AO2_LINUX_VULKAN
     bool prompts = ao2::prompts::Enabled();
+#endif
     if (!runtime || !runtime->file_system())
       return;
+#ifndef AO2_LINUX_VULKAN
     if (Russian())
       ao2::cyrillic::Install(game_data_root, user_data_root);
+#else
+    if (ToLower(REXCVAR_GET(ao2_game_language)) == "ru")
+      REXLOG_WARN("Cyrillic font generation unavailable on Linux, using English");
+#endif
     fs::path source = game_data_root / "AO2Game" / "Localization";
     fs::path target = user_data_root / "localization" / "Localization";
     fs::path own_dir = utils::RepoRoot() / "localization" / (own ? own->dir : "");
@@ -716,8 +775,10 @@ namespace ao2::lang
       bool english = lower == "coalesced.int";
       if (english && own)
         data = OwnCoalesced(data, *own, own_dir);
+#ifndef AO2_LINUX_VULKAN
       if (prompts && lower.starts_with("coalesced."))
         data = ao2::prompts::RewriteLocalization(data, english && !own, rewritten);
+#endif
       // The disc's languages: Create / Search Co-op Game, Create / Find Match (ours have them).
       static const std::pair<const char *, const char *> kMenuLanguages[] = {
           {"coalesced.int", "en"}, {"coalesced.deu", "de"}, {"coalesced.fra", "fr"},

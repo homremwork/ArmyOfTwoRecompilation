@@ -22,7 +22,9 @@
 
 #include <string>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -53,6 +55,7 @@ namespace ao2::dlc
       return n;
     }
 
+#ifdef _WIN32
     bool MovePackage(const fs::path &from, const fs::path &to)
     {
       std::error_code ec;
@@ -134,6 +137,7 @@ namespace ao2::dlc
         REXLOG_INFO("dlc: {} package(s) moved (or already there) from {} to {}, {} left there", moved,
                     rex::path_to_utf8(old_dir), rex::path_to_utf8(dir), kept);
     }
+#endif
   } // namespace
 
   fs::path Dir()
@@ -151,6 +155,9 @@ namespace ao2::dlc
     fs::path dir = utils::RepoRoot() / "dlc";
     fs::path old_dir = user_data_root / "0000000000000000" / "4541084C" / "00000002";
 
+    // The Windows launcher migrates old DLC under its named mutex.
+    // Linux reads existing package directories in place.
+#ifdef _WIN32
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"AO2_DlcMove");
     if (mutex)
       WaitForSingleObject(mutex, INFINITE);
@@ -161,6 +168,7 @@ namespace ao2::dlc
       CloseHandle(mutex);
     }
 
+#endif
     if (CountPackages(dir) == 0 && CountPackages(old_dir) > 0)
     {
       REXLOG_WARN("dlc: {} cannot be used, the downloadable content stays in {}", rex::path_to_utf8(dir),
