@@ -150,7 +150,9 @@ class Secure(asyncio.DatagramProtocol):
                 length = 13 + int.from_bytes(raw[11:13], "big")
                 if length > min(len(raw), MTU):
                     raise ValueError("DTLS record exceeds transport limit")
-                self.transport.sendto(raw[:length], self.peer)
+                # Windows Proactor's WSASendTo requires the full IPv6
+                # sockaddr. Keep the two-field pin for incoming comparisons.
+                self.transport.sendto(raw[:length], (*self.peer, 0, 0))
                 raw = raw[length:]
 
     def datagram_received(self, wire, addr):
@@ -187,7 +189,7 @@ class Secure(asyncio.DatagramProtocol):
                                     int.from_bytes(payload[7:11], "little") != self.title):
                                 self.rejected += 1
                                 continue
-                            self.local[BRIDGE[lane]].sendto(payload, ("::1", DEST[lane] + self.side))
+                            self.local[BRIDGE[lane]].sendto(payload, ("::1", DEST[lane] + self.side, 0, 0))
                             self.received[lane] += 1
                         elif len(data) < HEADER.size or HEADER.unpack_from(data)[3] <= MAX_PART:
                             self.rejected += 1
