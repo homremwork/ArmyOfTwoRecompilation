@@ -89,6 +89,19 @@ def write_if_changed(path, text):
         path.write_bytes(data)
 
 
+def stage_resources(out):
+    # An out-of-tree executable cannot find the repository's settings.
+    # Only use known tracked resources. Never sweep up local profiles.
+    for folder in ("settings", "localization"):
+        require(not (out / folder).exists(), f"Unexpected resource folder {out / folder}")
+    files = git(AOT, "ls-files", "-z", "--", "settings", "localization").split("\0")
+    require("settings/mapping.toml" in files, "Missing keyboard defaults")
+    for name in filter(None, files):
+        require(not (AOT / name).is_symlink(), f"Unexpected resource link {name}")
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(AOT / name, out / name)
+
+
 def manifest(out):
     # Mirror the USA build's isolation, retaining the original EU manifest.
     target = out / "armyoftworecomp_manifest.toml"
@@ -262,6 +275,7 @@ def main():
             dynamic = sp.check_output(["readelf", "-d", out / "armyoftworecomp"])
             require(any((b"(RUNPATH)" in line or b"(RPATH)" in line) and b"[$ORIGIN]" in line
                         for line in dynamic.splitlines()), "Expected $ORIGIN loader path")
+        stage_resources(out)
         require(source_tree() == tree and check_sdk(args.sdk, False) == overlay,
                 "Source changed during build. Choose a fresh --out.")
         write_if_changed(out / "game-source-tree.txt", tree + "\n")

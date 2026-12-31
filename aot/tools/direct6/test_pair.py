@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROLES = ("host", "partner")
 
 
-def run(exe, sdk, repeat, reject, ea, profile):
+def run(exe, partner, sdk, repeat, reject, ea, profile):
     def spawn(*args):
         process = sp.Popen(args, stdin=sp.PIPE, stdout=sp.PIPE, text=True, cwd=work)
 
@@ -41,7 +41,8 @@ def run(exe, sdk, repeat, reject, ea, profile):
             if not helper.stdout.readline().startswith("READY "):
                 raise RuntimeError("helper did not start")
             helpers.append(helper)
-        peers = [spawn(exe, role, "trace" if i and reject else profile) for i, role in enumerate(ROLES)]
+        peers = [spawn(partner if i else exe, role, "trace" if i and reject else profile)
+                 for i, role in enumerate(ROLES)]
         if reject:
             if not all(p.wait(timeout=20) == 1 for p in peers):
                 raise RuntimeError("accepted inconsistent settings")
@@ -69,6 +70,8 @@ def run(exe, sdk, repeat, reject, ea, profile):
                 raise RuntimeError("missing ready barrier")
             print(msg, flush=True)
         for turn in range(repeat):
+            if any(p.poll() is not None for p in helpers):
+                raise RuntimeError("helper exited while the pair was active")
             for i in (0, 1):
                 call(i, "begin")
             for i in (0, 1):
@@ -99,6 +102,7 @@ def run(exe, sdk, repeat, reject, ea, profile):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("fixture", type=Path)
+    ap.add_argument("--partner-fixture", type=Path, help="optionally compare another compiler or build")
     ap.add_argument("--sdk", type=Path)
     ap.add_argument("--ea", action="store_true", help="use SDK TCP route for the EA join")
     ap.add_argument("--repeat", type=int, default=1)
@@ -109,5 +113,5 @@ if __name__ == "__main__":
         ap.error("invalid test options")
     if hasattr(signal, "alarm"):
         signal.alarm(35 + args.repeat * 55)
-    run(args.fixture.resolve(), args.sdk and args.sdk.resolve(), args.repeat, args.reject,
-        args.ea, args.profile)
+    run(args.fixture.resolve(), (args.partner_fixture or args.fixture).resolve(),
+        args.sdk and args.sdk.resolve(), args.repeat, args.reject, args.ea, args.profile)
