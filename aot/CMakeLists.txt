@@ -58,6 +58,14 @@ if(AO2_LINUX_VULKAN)
     enable_language(C)
     set(REXGLUE_USE_VULKAN ON CACHE BOOL "Vulkan" FORCE)
 endif()
+if(WIN32 AND REXSDK_DIR)
+    enable_language(C)
+endif()
+if(MINGW AND CMAKE_CROSSCOMPILING)
+    # The Windows SDK includes are case-insensitive on a Windows machine.
+    # Keep the Linux build host and its toolchain installation untouched.
+    include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw-include")
+endif()
 include(generated/rexglue.cmake)
 
 # temporary disabled
@@ -190,6 +198,15 @@ if(WIN32)
 endif()
 
 set(AO2_PLUGINS xenos)
+if(MINGW AND CMAKE_CROSSCOMPILING)
+    # Windows research builds use the in-process native D3D12 backend.
+    # Avoid a dependency on the unused Xenos D3D12 plugin.
+    set(AO2_PLUGINS "")
+    add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    set_target_properties(rexruntime PROPERTIES PREFIX "")
+    target_link_options(rexruntime PRIVATE -Wl,--export-all-symbols
+        "-Wl,--pdb=$<TARGET_FILE_DIR:rexruntime>/rexruntime.pdb")
+endif()
 if(AO2_LINUX_VULKAN)
     # 1406e1b sets SSE4.1 on executables only. Its core byte swaps, GPU
     # index resets and XMA conversion also use _mm_shuffle_epi8. Match
@@ -246,14 +263,13 @@ else()
 endif()
 
 rexglue_setup_target(armyoftworecomp GPU_PLUGINS ${AO2_PLUGINS})
+if(TARGET imgui)
+    # Source SDK embeds ImGui without propagating application includes.
+    target_include_directories(armyoftworecomp PRIVATE
+        "$<TARGET_PROPERTY:imgui,INTERFACE_INCLUDE_DIRECTORIES>")
+endif()
 if(AO2_LINUX_VULKAN)
     target_compile_definitions(armyoftworecomp PRIVATE AO2_LINUX_VULKAN)
-    # The source SDK embeds ImGui in rexruntime without exporting its
-    # include path to applications. Reuse those headers and the existing ABI.
-    if(TARGET imgui)
-        target_include_directories(armyoftworecomp PRIVATE
-            "$<TARGET_PROPERTY:imgui,INTERFACE_INCLUDE_DIRECTORIES>")
-    endif()
     if(TARGET rexgpu-native)
         target_compile_definitions(armyoftworecomp PRIVATE AO2_HAS_NATIVE_VULKAN)
     endif()
@@ -279,6 +295,10 @@ endif()
 # included after the generated precompiled header.
 if(TARGET armyoftworecomp_recomp)
     target_precompile_headers(armyoftworecomp_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp_memory.h")
+    if(MINGW AND CMAKE_CROSSCOMPILING)
+        # Keep calls visible to the Windows deterministic log2f import hook.
+        target_compile_options(armyoftworecomp_recomp PRIVATE -fno-builtin-log2f)
+    endif()
 endif()
 
 # Line tables for the port's own code too (profiling with tools/sampler.py
@@ -292,6 +312,10 @@ endif()
 
 if(WIN32)
     target_link_libraries(armyoftworecomp PRIVATE d3d12 dxgi d3dcompiler ws2_32 iphlpapi synchronization dbghelp pdh gdi32 winmm bcrypt)
+    if(MINGW AND CMAKE_CROSSCOMPILING)
+        target_link_options(armyoftworecomp PRIVATE -municode
+            "-Wl,--pdb=$<TARGET_FILE_DIR:armyoftworecomp>/armyoftworecomp.pdb")
+    endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
     find_package(Iconv REQUIRED)
@@ -341,6 +365,14 @@ endif()
 
 # Offline shader translator check (see tools/xenos_hlsl_test.cpp).
 if(WIN32)
+    if(MINGW AND CMAKE_CROSSCOMPILING)
+        add_executable(ao2_unicode_probe EXCLUDE_FROM_ALL tools/test_unicode_config.cpp)
+        target_link_libraries(ao2_unicode_probe PRIVATE rex::runtime)
+        add_executable(ao2_profile_probe EXCLUDE_FROM_ALL
+            tools/diagnostics/sdk_probe.cpp src/coop_diagnostics.cpp)
+        target_include_directories(ao2_profile_probe PRIVATE src)
+        target_link_libraries(ao2_profile_probe PRIVATE rex::runtime)
+    endif()
     add_executable(xenos_hlsl_test
         tools/xenos_hlsl_test.cpp
         src/gpu/native/hlsl_translator.cpp
@@ -359,6 +391,11 @@ if(WIN32)
         src/gpu/native/texture_loader.cpp
     )
     target_link_libraries(texture_loader_test PRIVATE rex::runtime)
+    if(REXSDK_DIR)
+        foreach(target armyoftworecomp xenos_hlsl_test texture_loader_test)
+            target_include_directories(${target} PRIVATE "${REXSDK_DIR}/thirdparty/xxHash")
+        endforeach()
+    endif()
 
     # Reads the user's disc image and TU / DLC packages for the launcher's
     # install screen (see tools/ao2_install.cpp).

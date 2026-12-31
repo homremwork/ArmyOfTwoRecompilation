@@ -38,7 +38,11 @@ set(REXGLUE_RECOMP_DEBUG_INFO "line-tables-only" CACHE STRING
 # Guest SEH scopes emit __try/__except, which traps hardware faults only under
 # asynchronous EH. clang++ spells that flag the GNU way.
 set(REXGLUE_RECOMP_OPTIONS "")
-if(WIN32)
+if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Clang's GNU Windows driver ignores -fasync-exceptions. Keep SEH
+    # syntax enabled and validate actual fault recovery on Windows.
+    list(APPEND REXGLUE_RECOMP_OPTIONS -fms-extensions)
+elseif(WIN32)
     if(MSVC)
         list(APPEND REXGLUE_RECOMP_OPTIONS /EHa)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -118,6 +122,21 @@ endmacro()
 # codegen, including one a project assembles itself rather than taking the
 # library rexglue_setup_target() builds. The stamp comes first: the DEPFILE
 # names it.
+if(CMAKE_CROSSCOMPILING AND WIN32)
+    # Consume the private snapshot from the same native Linux build.
+    # No target executable can run on the build host. Keep SDK-only
+    # targets available before the image has been generated.
+    if(REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
+        add_custom_target(armyoftworecomp_codegen
+            DEPENDS "${AO2_CODEGEN_DIR}/armyoftworecomp_init.h"
+                    "${AO2_CODEGEN_DIR}/sources.cmake"
+                    ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES})
+    else()
+        add_custom_target(armyoftworecomp_codegen
+            COMMAND ${CMAKE_COMMAND} -E echo "Missing native generation. Use research_build.py game with --linux-build."
+            COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
+    endif()
+else()
 add_custom_command(
     OUTPUT "${AO2_CODEGEN_DIR}/codegen.build.stamp"
            ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
@@ -130,6 +149,7 @@ add_custom_command(
 )
 add_custom_target(armyoftworecomp_codegen
     DEPENDS "${AO2_CODEGEN_DIR}/codegen.build.stamp")
+endif()
 
 # Include DLL module shared library targets if codegen has generated them
 if(EXISTS "${AO2_CODEGEN_DIR}/dll_targets.cmake")
