@@ -189,6 +189,14 @@ endif()
 
 set(AO2_PLUGINS xenos)
 if(AO2_LINUX_VULKAN)
+    # 1406e1b sets SSE4.1 on executables only. Its core byte swaps and
+    # XMA conversion also use _mm_shuffle_epi8. Match the fork's minimum
+    # on these units, including the audio precompiled header.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND NOT TARGET rexgpu-native)
+        set_property(SOURCE "${REXSDK_DIR}/src/core/memory.cpp" TARGET_DIRECTORY rexcore
+                     APPEND PROPERTY COMPILE_OPTIONS -msse4.1)
+        target_compile_options(rexaudio PRIVATE -msse4.1)
+    endif()
     # The D3D12 trace, native renderer, translator and WaitOnAddress hook
     # are tightly coupled. Keep guest PM4 intact for the SDK plugin.
     list(FILTER ARMYOFTWORECOMP_SOURCES EXCLUDE REGEX "^src/gpu/")
