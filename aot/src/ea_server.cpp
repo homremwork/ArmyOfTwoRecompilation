@@ -112,7 +112,7 @@ REXCVAR_DEFINE_BOOL(ao2_coop_server, false, "Online",
 #if defined(__linux__)
 REXCVAR_DEFINE_STRING(ao2_lan_listen_ip, "", "Online",
                       "LAN host: IPv4 address of the server NIC. Leave net_bind_ip empty for the local router. "
-                      "Empty listens on all interfaces (may conflict with the router).");
+                      "Empty selects a single private IPv4 address if unambiguous.");
 #endif
 REXCVAR_DEFINE_STRING(ao2_coop_host, "", "Online",
                       "LAN co-op partner (ao2_net_mode steam / lan): IP address of the player who runs "
@@ -2049,6 +2049,32 @@ namespace ao2::ea
     return out;
   }
 
+#ifdef __linux__
+  uint32_t LanListener(const std::string &configured, uint32_t router_ip,
+                       const std::vector<LocalAddress> &adapters)
+  {
+    if (!router_ip)
+      return 0;
+    if (!configured.empty())
+    {
+      uint32_t ip = ParseIp(configured);
+      return ip != router_ip && (ntohl(ip) >> 24) < 224 ? ip : 0;
+    }
+    uint32_t selected = 0;
+    for (const auto &adapter : adapters)
+    {
+      const auto ip = ParseIp(adapter.ip);
+      const auto n = ntohl(ip);
+      if (ip == router_ip || !((n >> 24) == 10 || (n >> 20) == 0xAC1 || (n >> 16) == 0xC0A8))
+        continue;
+      if (selected && ip != selected)
+        return 0;
+      selected = ip;
+    }
+    return selected;
+  }
+#endif
+
   bool StartServer(bool log_to_console, bool listen, uint32_t listen_ip)
   {
     g_log_console = log_to_console;
@@ -2349,14 +2375,14 @@ namespace ao2::ea
 #if defined(__linux__)
       // Linux refuses a second listener on loopback if the public listener
       // already owns INADDR_ANY. Preserve the local router and its per-login
-      // behavior by using a distinct host NIC when explicitly configured.
+      // behavior by choosing a distinct host NIC.
       const auto address = REXCVAR_GET(ao2_lan_listen_ip);
-      if (NetMode() == "lan" && !address.empty())
+      if (NetMode() == "lan")
       {
-        listen_ip = ParseIp(address);
         const auto bind = rex::cvar::GetFlagByName("net_bind_ip");
         const auto router_ip = bind.empty() ? htonl(INADDR_LOOPBACK) : ParseIp(bind);
-        if (!listen_ip || listen_ip == INADDR_BROADCAST || listen_ip == router_ip)
+        listen_ip = LanListener(address, router_ip, LocalAddresses());
+        if (!listen_ip)
         {
           Log("LAN host needs a valid ao2_lan_listen_ip distinct from the router's address");
           return;
@@ -2367,6 +2393,13 @@ namespace ao2::ea
       {
         home = {ao2::router::Kind::kOwn, 0};
       }
+#ifdef __linux__
+      else if (NetMode() == "lan")
+      {
+        Log("LAN host failed to bind all three lobby ports. Check the configured NIC and restart.");
+        return;
+      }
+#endif
     }
     if (home.kind == ao2::router::Kind::kNone && !host.empty())
     {
@@ -2418,7 +2451,11 @@ namespace ao2::ea
       // standalone server on this PC): the router stands aside of it.
       local = htonl(0x7F2A0001); // 127.42.0.1
     }
-    ao2::router::Start(local, home);
+    if (!ao2::router::Start(local, home))
+    {
+      Log("lobby router failed to start on %s. Check port availability and restart.", IpString(local).c_str());
+      return;
+    }
     Log("game connects to the lobby router at %s", IpString(local).c_str());
   }
 #endif

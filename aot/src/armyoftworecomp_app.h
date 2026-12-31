@@ -124,7 +124,8 @@ public:
     ao2::ach::Setup(runtime()->cache_root());
 
     // The player's key pair: one ID (and XUID) on every network, signed presence.
-    ao2::identity::Start();
+    if (!ao2::identity::Start())
+      REXLOG_WARN("No persistent player identity. Check the key file and profile directory permissions.");
     if (rex::cvar::GetFlagByName("net_gamertag").find_first_not_of(" \t\r\n") == std::string::npos)
     {
       const std::string name = REXCVAR_GET(ao2_generated_gamertag);

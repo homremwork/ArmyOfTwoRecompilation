@@ -694,7 +694,8 @@ namespace ao2::router
       st.started = ok;
     }
 #ifndef AO2_STANDALONE_SERVER
-    rex::cvar::SetFlagByName("net_title_server_ip", IpString(local));
+    if (ok)
+      rex::cvar::SetFlagByName("net_title_server_ip", IpString(local));
 #endif
     Log("lobby router on %s (net_title_server_ip), home: %s%s", IpString(local).c_str(), Describe(home).c_str(),
         ok ? "" : " - NOT ALL PORTS: another game on this PC has this address?");

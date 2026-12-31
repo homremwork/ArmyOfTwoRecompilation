@@ -73,6 +73,11 @@ namespace ao2::ea
     bool radmin = false; // Radmin VPN adapter / 26.x.x.x
   };
   std::vector<LocalAddress> LocalAddresses();
+#ifdef __linux__
+  // Network byte order. Zero means no unambiguous and usable endpoint.
+  uint32_t LanListener(const std::string &configured, uint32_t router_ip,
+                       const std::vector<LocalAddress> &adapters);
+#endif
 
   // The lobby game hosted by the player `host_name` on this process's server
   // (invites, coop_invite.cpp): its Xbox Live session id (CGAM XB360SESS),

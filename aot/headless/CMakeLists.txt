@@ -40,6 +40,10 @@ add_test(NAME identity_roundtrip COMMAND identity_test)
 set_tests_properties(identity_roundtrip PROPERTIES TIMEOUT 20)
 find_package(Java 17 QUIET COMPONENTS Runtime)
 if(Java_FOUND)
+    # Source-file mode needs the compiler module, not a standalone javac binary.
+    execute_process(COMMAND "${Java_JAVA_EXECUTABLE}" --list-modules OUTPUT_VARIABLE modules)
+endif()
+if(Java_FOUND AND modules MATCHES "jdk[.]compiler@" AND modules MATCHES "jdk[.]crypto[.]ec@")
     add_test(NAME identity_interop
         COMMAND "${Java_JAVA_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Interop.java" $<TARGET_FILE:identity_test>)
     set_tests_properties(identity_interop PROPERTIES TIMEOUT 60)

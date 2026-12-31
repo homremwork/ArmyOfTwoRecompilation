@@ -39,7 +39,7 @@ Use a trusted private network and numeric LAN IPv4 addresses.
 In settings/online.toml set `ao2_coop_server = true` on the host,
 `ao2_coop_host = ""` and `ao2_lan_listen_ip` to its actual NIC address.
 On the client set `ao2_coop_server = false` and `ao2_coop_host` to that
-same address. The Linux-only opt-in listener prevents the server's TCP
+same address. If the address is omitted, the Linux LAN host requires exactly one eligible RFC 1918 IPv4 address. A specific listener prevents the server's TCP
 wildcard bind from blocking the local lobby router. Binding to one NIC
 can exclude broadcast discovery, so enter the host address directly.
 The server must be reachable on TCP 18480, 18485 and 13505. Plan for

@@ -52,7 +52,15 @@ extern "C" REX_FUNC(sub_82461F60)
   using Clock = std::chrono::steady_clock;
   auto start = Clock::now();
   // QueuedWork (+20) goes back to 0 when the worker has run the item (and any it was handed straight after).
-  ao2::coop::WaitForWork([=] { return LoadVolatile(base, thread + 20) != 0; }, start + std::chrono::seconds(2));
+  if (!ao2::coop::WaitForWork([=] { return LoadVolatile(base, thread + 20) != 0; }, start + std::chrono::seconds(2)))
+  {
+    if (FILE *f = ao2::OpenLogFile("coop_lod.log", "a"))
+    {
+      std::fprintf(f, "worker pool timeout at frame %u, completion unconfirmed\n", ao2::coop::SyncFrame(base));
+      std::fclose(f);
+    }
+    return;
+  }
   static uint32_t waits = 0;
   static double total_ms = 0.0, max_ms = 0.0;
   double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
