@@ -15,7 +15,10 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#endif
+#include <filesystem>
 
 #include <algorithm>
 #include <cfloat>
@@ -139,7 +142,8 @@ namespace
 
   bool Exists(const char *path)
   {
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    std::error_code ec;
+    return std::filesystem::is_regular_file(path, ec);
   }
 
   ImFont *Load(ImFontAtlas *atlas, std::initializer_list<const char *> paths, float size)
@@ -172,6 +176,12 @@ namespace ao2::ui
     std::vector<std::string> files;
     if (REXCVAR_GET(ao2_ui_system_fonts))
     {
+#ifdef __linux__
+      for (const char *path : {"/usr/share/fonts/TTF/DejaVuSans.ttf",
+                               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"})
+        if (Exists(path))
+          files.emplace_back(path);
+#endif
       for (const char *path : system_paths)
       {
         if (Exists(path))
@@ -191,7 +201,11 @@ namespace ao2::ui
   void AddFonts(ImFontAtlas *atlas)
   {
     // Baked for the screen the game most likely fills.
+#ifdef _WIN32
     float screen = std::clamp(float(GetSystemMetrics(SM_CYSCREEN)) / 1080.0f, 1.0f, 2.5f);
+#else
+    float screen = std::clamp(ImGui::GetIO().DisplaySize.y / 1080.0f, 1.0f, 2.5f);
+#endif
     ImFont *previous_default = ImGui::GetIO().FontDefault;
     if (!previous_default && atlas->Fonts.empty())
     {

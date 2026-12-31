@@ -1452,8 +1452,10 @@ extern "C" REX_FUNC(sub_82A95F70)
     return;
   }
   g_in_shell.store(InShell(base), std::memory_order_relaxed);
+#ifndef AO2_LINUX_VULKAN
   ao2::prompts::Tick(base);
   ao2::cyrillic::Tick(base);
+#endif
   if (!receiver)
   {
     return;

@@ -9,7 +9,11 @@ REXCVAR_DECLARE(bool, ao2_fps_unlock);
 REXCVAR_DECLARE(int32_t, ao2_fps_unlock_mode);
 REXCVAR_DECLARE(int32_t, ao2_present_interval);
 REXCVAR_DECLARE(int32_t, ao2_fps_target);
+#ifdef AO2_LINUX_VULKAN
+#include <rex/ui/flags.h>
+#else
 REXCVAR_DECLARE(int32_t, ao2_native_gpu_vblank_hz);
+#endif
 REXCVAR_DECLARE(bool, ao2_anisotropic_16x);
 
 // Frame rate cap of the unlocked game (also decouple.cpp).
@@ -54,7 +58,12 @@ void AO2PresentIntervalHook(PPCRegister &r10)
   if (interval < 0)
   {
     int32_t target = FpsTarget();
+#ifdef AO2_LINUX_VULKAN
+    // Match Xenos' VdQueryVideoMode, independent of the D3D12 plugin.
+    double vblank = std::clamp(REXCVAR_GET(video_mode_refresh_rate), 24.0, 240.0);
+#else
     int32_t vblank = REXCVAR_GET(ao2_native_gpu_vblank_hz);
+#endif
     interval = target <= vblank / 2 ? 2 : (target <= vblank ? 1 : 0);
   }
   r10.u64 = static_cast<uint64_t>(std::min(interval, 2));

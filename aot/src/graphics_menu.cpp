@@ -70,7 +70,9 @@
 
 #include "aspect_ratio.h"
 #include "game_language.h"
+#ifndef AO2_LINUX_VULKAN
 #include "gpu/native/renderer.h"
+#endif
 #include "log_files.h"
 #include "ue3_reflect.h"
 #include "ui_text.h"
@@ -92,7 +94,13 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef AO2_LINUX_VULKAN
+#include "host_controls.h"
+#else
 #include <windows.h>
+#endif
+#include "host_time.h"
+#include <rex/ui/virtual_key.h>
 
 #include <rex/cvar.h>
 #include <rex/ppc.h>
@@ -107,6 +115,7 @@ REXCVAR_DEFINE_STRING(ao2_launcher_settings, "", "General",
 
 namespace
 {
+  using Key = rex::ui::VirtualKey;
   // UObject / UI layout (TU2; tools/ue3class.py).
   constexpr uint32_t kOuter = 40;
   constexpr uint32_t kName = 44;
@@ -298,16 +307,19 @@ namespace
     static std::vector<Setting> settings = {
         {"Display mode", nullptr, When::kNow, "fullscreen", "b", "fullscreen",
          {{"Fullscreen", "true"}, {"Windowed", "false"}}},
+#ifndef AO2_LINUX_VULKAN
         {"Render resolution", "Resolution: applies on Accept", When::kAccept, "ao2_native_gpu_resolution_scale", "n",
          "render_scale",
          {{"720p", "1"}, {"900p", "1.25"}, {"1080p", "1.5"}, {"1440p", "2"}, {"1800p", "2.5"}, {"4K", "3"},
           {"5K", "4"}}},
+#endif
         {"Aspect ratio", "Aspect ratio: after restart", When::kRestart, "ao2_aspect_ratio", "s", "aspect_ratio",
          {{"Auto", "auto"}, {"5:4", "5:4"}, {"4:3", "4:3"}, {"3:2", "3:2"}, {"16:10", "16:10"}, {"16:9", "16:9"},
           {"2:1", "2:1"}, {"21:9", "21:9"}, {"32:9", "32:9"}}},
         {"FPS limit", nullptr, When::kNow, "ao2_fps_target", "n", "fps",
          {{"30", "30"}, {"60", "60"}, {"75", "75"}, {"90", "90"}, {"120", "120"}, {"144", "144"}, {"165", "165"},
           {"240", "240"}}},
+#ifndef AO2_LINUX_VULKAN
         {"Vertical sync", nullptr, When::kNow, "ao2_native_gpu_vsync", "b", "vsync",
          {{"Off", "false"}, {"On", "true"}}},
         {"FPS counter", nullptr, When::kNow, "ao2_fps_overlay", "n", "fps_overlay",
@@ -324,6 +336,7 @@ namespace
          {{"Off", "0"}, {"On", "1"}}},
         {"Shadow resolution", nullptr, When::kNow, "ao2_shadow_resolution", "n", "shadow_res",
          {{"Auto", "0"}, {"1024", "1024"}, {"2048", "2048"}, {"4096", "4096"}}},
+#endif
     };
     return settings;
   }
@@ -333,13 +346,22 @@ namespace
   Setting &GraphicsSectionSetting()
   {
     static Setting section = {"Section", nullptr, When::kNow, nullptr, "n", nullptr,
+#ifdef AO2_LINUX_VULKAN
+                              {{"Display", "0"}}};
+#else
                               {{"Display", "0"}, {"Effects", "1"}}};
+#endif
     return section;
   }
   constexpr int kGraphicsRows = 7;
   constexpr int kGraphicsSections[2][kGraphicsRows] = {
+#ifdef AO2_LINUX_VULKAN
+      {0, 1, 2, -1, -1, -1, -1},
+      {-1, -1, -1, -1, -1, -1, -1},
+#else
       {0, 1, 2, 3, 4, 5, -1},
       {6, 7, 8, 9, 10, 11, -1},
+#endif
   };
 
   // --- The Controls page --------------------------------------------
@@ -608,6 +630,7 @@ namespace
     }
     Save(s);
     double scale = std::strtod(s.choices[s.chosen].value, nullptr);
+#ifndef AO2_LINUX_VULKAN
     if (ao2::gpu::RendererSetResolutionScale(scale))
     {
       s.running = s.chosen;
@@ -615,6 +638,7 @@ namespace
       Logf("accepted: resolution scale %.2f\n", scale);
     }
     else
+#endif
     {
       s.restart = true;
       Logf("accepted: resolution scale %.2f at the next start\n", scale);
@@ -1144,28 +1168,28 @@ namespace
       }
       for (int i = 0; i < 24; ++i)
       {
-        set(VK_F1 + i, "F" + std::to_string(i + 1));
+        set(int(Key::kF1) + i, "F" + std::to_string(i + 1));
       }
       for (int i = 0; i < 10; ++i)
       {
-        set(VK_NUMPAD0 + i, "Numpad" + std::to_string(i));
+        set(int(Key::kNumpad0) + i, "Numpad" + std::to_string(i));
       }
       const std::pair<int, const char *> kOthers[] = {
-          {VK_LBUTTON, "LMB"},       {VK_RBUTTON, "RMB"},         {VK_MBUTTON, "MMB"},
-          {VK_XBUTTON1, "MB4"},      {VK_XBUTTON2, "MB5"},        {VK_OEM_3, "Backtick"},
-          {VK_OEM_MINUS, "Minus"},   {VK_OEM_PLUS, "Plus"},       {VK_OEM_COMMA, "Comma"},
-          {VK_OEM_PERIOD, "Period"}, {VK_OEM_1, "Semicolon"},     {VK_OEM_2, "Slash"},
-          {VK_OEM_5, "Backslash"},   {VK_OEM_102, "Backslash"},   {VK_OEM_4, "LBracket"},
-          {VK_OEM_6, "RBracket"},    {VK_OEM_7, "Quote"},         {VK_ESCAPE, "Escape"},
-          {VK_RETURN, "Return"},     {VK_SPACE, "Space"},         {VK_TAB, "Tab"},
-          {VK_BACK, "Backspace"},    {VK_DELETE, "Delete"},       {VK_INSERT, "Insert"},
-          {VK_HOME, "Home"},         {VK_END, "End"},             {VK_PRIOR, "PageUp"},
-          {VK_NEXT, "PageDown"},     {VK_LEFT, "Left"},           {VK_RIGHT, "Right"},
-          {VK_UP, "Up"},             {VK_DOWN, "Down"},           {VK_SHIFT, "Shift"},
-          {VK_CONTROL, "Control"},   {VK_MENU, "Alt"},            {VK_ADD, "NumpadPlus"},
-          {VK_SUBTRACT, "NumpadMinus"}, {VK_MULTIPLY, "NumpadStar"}, {VK_DIVIDE, "NumpadSlash"},
-          {VK_PAUSE, "Pause"},       {VK_CAPITAL, "CapsLock"},    {VK_NUMLOCK, "NumLock"},
-          {VK_SCROLL, "ScrollLock"},
+          {int(Key::kLButton), "LMB"},       {int(Key::kRButton), "RMB"},         {int(Key::kMButton), "MMB"},
+          {int(Key::kXButton1), "MB4"},      {int(Key::kXButton2), "MB5"},        {int(Key::kOem3), "Backtick"},
+          {int(Key::kOemMinus), "Minus"},   {int(Key::kOemPlus), "Plus"},       {int(Key::kOemComma), "Comma"},
+          {int(Key::kOemPeriod), "Period"}, {int(Key::kOem1), "Semicolon"},     {int(Key::kOem2), "Slash"},
+          {int(Key::kOem5), "Backslash"},   {int(Key::kOem102), "Backslash"},   {int(Key::kOem4), "LBracket"},
+          {int(Key::kOem6), "RBracket"},    {int(Key::kOem7), "Quote"},         {int(Key::kEscape), "Escape"},
+          {int(Key::kReturn), "Return"},     {int(Key::kSpace), "Space"},         {int(Key::kTab), "Tab"},
+          {int(Key::kBack), "Backspace"},    {int(Key::kDelete), "Delete"},       {int(Key::kInsert), "Insert"},
+          {int(Key::kHome), "Home"},         {int(Key::kEnd), "End"},             {int(Key::kPrior), "PageUp"},
+          {int(Key::kNext), "PageDown"},     {int(Key::kLeft), "Left"},           {int(Key::kRight), "Right"},
+          {int(Key::kUp), "Up"},             {int(Key::kDown), "Down"},           {int(Key::kShift), "Shift"},
+          {int(Key::kControl), "Control"},   {int(Key::kMenu), "Alt"},            {int(Key::kAdd), "NumpadPlus"},
+          {int(Key::kSubtract), "NumpadMinus"}, {int(Key::kMultiply), "NumpadStar"}, {int(Key::kDivide), "NumpadSlash"},
+          {int(Key::kPause), "Pause"},       {int(Key::kCapital), "CapsLock"},    {int(Key::kNumLock), "NumLock"},
+          {int(Key::kScroll), "ScrollLock"},
       };
       for (const auto &[code, name] : kOthers)
       {
@@ -1175,9 +1199,13 @@ namespace
     return vk > 0 && vk < 256 ? names[vk] : nullptr;
   }
 
-  bool IsModifier(int vk) { return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU; }
+  bool IsModifier(int vk) { return vk == int(Key::kShift) || vk == int(Key::kControl) || vk == int(Key::kMenu); }
 
+#ifdef AO2_LINUX_VULKAN
+  using ao2::host::Down;
+#else
   bool Down(int vk) { return GetAsyncKeyState(vk) & 0x8000; }
+#endif
 
   bool AnyKeyDown()
   {
@@ -1193,8 +1221,12 @@ namespace
 
   bool GameInFront()
   {
+#ifdef AO2_LINUX_VULKAN
+    return ao2::host::Focused();
+#else
     HWND hwnd = static_cast<HWND>(ao2::aspect::Window());
     return hwnd && GetForegroundWindow() == hwnd;
+#endif
   }
 
   // The Controls page's rows show the section's items; the rows a section
@@ -1264,7 +1296,7 @@ namespace
     g_capture.button = button;
     g_capture.item = item;
     g_capture.add = add;
-    g_capture.started = GetTickCount();
+    g_capture.started = ao2::host::Ticks();
     g_capture.shown = kCaptureSeconds;
     ShowText(ctx, base, button, GameTr("Press a key...") + " " + std::to_string(kCaptureSeconds));
     Logf("waiting for a key: %s%s\n", item->bind, add ? " (one more)" : "");
@@ -1277,7 +1309,7 @@ namespace
     bool add = g_capture.add;
     g_capture = Capture{};
     g_capture.swallowing = true;
-    g_capture.swallow_end = GetTickCount() + 3000;
+    g_capture.swallow_end = ao2::host::Ticks() + 3000;
     if (!token.empty())
     {
       TakeKey(*item, token, add);
@@ -1288,7 +1320,7 @@ namespace
   void Listen(PPCContext &ctx, uint8_t *base)
   {
     Capture &c = g_capture;
-    int left = kCaptureSeconds - static_cast<int>((GetTickCount() - c.started) / 1000);
+    int left = kCaptureSeconds - static_cast<int>((ao2::host::Ticks() - c.started) / 1000);
     if (left <= 0)
     {
       FinishCapture(ctx, base, {});
@@ -1323,25 +1355,25 @@ namespace
       }
       // Esc and Enter are the menus' back and accept, never bound here: Esc
       // stops waiting, Enter does nothing.
-      if (vk == VK_ESCAPE)
+      if (vk == int(Key::kEscape))
       {
         FinishCapture(ctx, base, {});
         return;
       }
-      if (vk == VK_RETURN)
+      if (vk == int(Key::kReturn))
       {
         continue;
       }
       std::string token;
-      if (Down(VK_CONTROL))
+      if (Down(int(Key::kControl)))
       {
         token += "Control+";
       }
-      if (Down(VK_SHIFT))
+      if (Down(int(Key::kShift)))
       {
         token += "Shift+";
       }
-      if (Down(VK_MENU))
+      if (Down(int(Key::kMenu)))
       {
         token += "Alt+";
       }
@@ -1369,7 +1401,7 @@ namespace
     }
     if (!g_defaults_armed)
     {
-      g_defaults_armed = GetTickCount() | 1;
+      g_defaults_armed = ao2::host::Ticks() | 1;
       SetCaption(ctx, base, g_defaults_button, "Press again to reset");
       return;
     }
@@ -1677,7 +1709,7 @@ namespace
       // The A (Enter) that opened it is still held: the page would take it
       // as a new press, its Accept, and close. No input until it is let go.
       g_capture.swallowing = true;
-      g_capture.swallow_end = GetTickCount() + 3000;
+      g_capture.swallow_end = ao2::host::Ticks() + 3000;
     }
   }
 
@@ -1849,7 +1881,7 @@ namespace ao2::gfxmenu
     }
     if (c.swallowing)
     {
-      if (!AnyKeyDown() || static_cast<int32_t>(GetTickCount() - c.swallow_end) >= 0)
+      if (!AnyKeyDown() || static_cast<int32_t>(ao2::host::Ticks() - c.swallow_end) >= 0)
       {
         c.swallowing = false;
       }
@@ -1866,7 +1898,7 @@ namespace ao2::gfxmenu
                           ? LoadU32(base, g_controls_scene + kSceneClient)
                           : 0;
     bool on_top = client && TopScene(base, client) == g_controls_scene;
-    if (on_top && g_defaults_armed && GetTickCount() - g_defaults_armed > 4000)
+    if (on_top && g_defaults_armed && ao2::host::Ticks() - g_defaults_armed > 4000)
     {
       g_defaults_armed = 0;
       SetCaption(ctx, base, g_defaults_button, "Default keys");

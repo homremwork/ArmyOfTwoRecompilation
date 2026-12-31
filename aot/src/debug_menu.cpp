@@ -110,7 +110,7 @@ namespace ao2::browser
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "runtime_symbol.h"
 
 REXCVAR_DECLARE(bool, ao2_god_mode);
 REXCVAR_DECLARE(bool, ao2_infinite_ammo);
@@ -214,7 +214,11 @@ namespace
   // there (09_map_world, 08_map_persistent), which says nothing: empty then.
   std::string CheckpointLevel(const std::filesystem::path &file, const std::string &name)
   {
+#ifdef _WIN32
     FILE *f = _wfopen(file.c_str(), L"rb");
+#else
+    FILE *f = std::fopen(file.c_str(), "rb");
+#endif
     if (!f)
     {
       return {};
@@ -455,10 +459,7 @@ namespace
   bool ReadPads(PadRead &out)
   {
     using Fn = uint32_t (*)(uint16_t *, uint8_t *, int16_t *);
-    static Fn fn = []() -> Fn {
-      HMODULE runtime = GetModuleHandleW(L"rexruntime.dll");
-      return runtime ? reinterpret_cast<Fn>(GetProcAddress(runtime, "rex_input_read_pads")) : nullptr;
-    }();
+    static Fn fn = ao2::host::RuntimeSymbol<Fn>("rex_input_read_pads");
     if (!fn)
     {
       return false;
@@ -774,9 +775,11 @@ namespace
       {"Voices", 0.0, 1.0, "%.0f%%", [] { return REXCVAR_GET(ao2_volume_voices); },
        [](double v) { REXCVAR_SET(ao2_volume_voices, Hundredths(v)); }, "ao2_volume_voices", "hardware.toml", nullptr,
        1.0, 100.0},
+#ifdef _WIN32
       {"Achievement sound", 0.0, 1.0, "%.0f%%", [] { return REXCVAR_GET(ao2_achievement_sound); },
        [](double v) { REXCVAR_SET(ao2_achievement_sound, Hundredths(v)); }, "ao2_achievement_sound", "hardware.toml",
        nullptr, 0.4, 100.0},
+#endif
   };
 
   // The Controls tab's switches; off is the default of them all.
@@ -3186,6 +3189,7 @@ namespace
     }
   }
 
+#ifndef AO2_LINUX_VULKAN
   class PerfDialog final : public rex::ui::ImGuiDialog
   {
   public:
@@ -3203,6 +3207,8 @@ namespace
     }
   };
 
+#endif
+
   // Xenos presenter (no layer of our own): the notice as a dialog of the
   // SDK's drawer; it closes itself when the notice is over.
   class NoticeDialog final : public rex::ui::ImGuiDialog
@@ -3214,6 +3220,13 @@ namespace
     void OnDraw(ImGuiIO &) override
     {
       DrawNotice();
+#ifdef AO2_LINUX_VULKAN
+      if (ao2::coop::status::HudWanted())
+      {
+        ao2::coop::status::DrawHud();
+        return;
+      }
+#endif
       if (!g_notice_on)
       {
         Close();
@@ -3282,6 +3295,7 @@ namespace
     bool forgotten_ = false;
   };
 
+#ifndef AO2_LINUX_VULKAN
   // Native renderer, UI thread: the frame rate overlay's dialog exists while
   // the overlay or a notice is on.
   void SyncPerfDialog()
@@ -3337,6 +3351,8 @@ namespace
     }
   }
 
+#endif
+
   // Above ImGui (64): the menu key and the frame rate overlay's.
   class KeyListener final : public rex::ui::WindowInputListener
   {
@@ -3351,6 +3367,7 @@ namespace
           Toggle();
         }
       }
+#ifndef AO2_LINUX_VULKAN
       else if (IsKey(e, REXCVAR_GET(ao2_fps_overlay_key)))
       {
         e.set_handled(true);
@@ -3367,6 +3384,7 @@ namespace
           ao2::invite::AcceptPendingInvite();
         }
       }
+#endif
     }
 
   private:
@@ -3419,6 +3437,11 @@ namespace ao2::menu
     g_checkpoint_dir = game_data_root / "AO2Game" / "Checkpoints";
     g_content_dir = ao2::dlc::Dir();
     g_drawer = sdk_drawer;
+#ifdef AO2_LINUX_VULKAN
+    // A missing SDK presenter cannot fall back to the D3D12 overlay.
+    if (!g_drawer)
+      return;
+#else
     if (!g_drawer)
     {
       g_own_immediate = ao2::gpu::overlay::CreateImmediateDrawer(ao2::gpu::overlay::kMenuLayer);
@@ -3430,6 +3453,7 @@ namespace ao2::menu
       g_perf_drawer->SetPresenterAndImmediateDrawer(nullptr, g_perf_immediate.get());
       ao2::gpu::overlay::SetFrameRequest(RequestOwnFrame);
     }
+#endif
     window->AddInputListener(&g_key_listener, 100);
     window->AddInputListener(&g_input_blocker, 48);
 
@@ -3463,10 +3487,7 @@ namespace ao2::menu
   uint32_t PressedPads(uint32_t *back)
   {
     using Fn = uint32_t (*)(uint32_t *);
-    static Fn fn = []() -> Fn {
-      HMODULE runtime = GetModuleHandleW(L"rexruntime.dll");
-      return runtime ? reinterpret_cast<Fn>(GetProcAddress(runtime, "rex_input_pressed_pads")) : nullptr;
-    }();
+    static Fn fn = ao2::host::RuntimeSymbol<Fn>("rex_input_pressed_pads");
     *back = 0;
     if (!fn || !g_window || !g_window->HasFocus())
     {
@@ -3490,8 +3511,18 @@ namespace ao2::menu
     return pad.buttons;
   }
 
+  void ShowNoticeDialog();
+
   void OnPadPoll(uint32_t user, uint8_t *state)
   {
+#ifdef AO2_LINUX_VULKAN
+    // The Xenos presenter does not call the native renderer's frame hook.
+    // Open its SDK dialog on the first input poll requiring a network HUD.
+    static std::atomic<bool> requested{false};
+    bool wanted = ao2::coop::status::HudWanted();
+    if (!requested.exchange(wanted) && wanted)
+      ShowNoticeDialog();
+#endif
     if (user >= 4 || Blocking())
     {
       return; // the game gets an untouched pad anyway
@@ -3634,15 +3665,15 @@ namespace ao2::menu
       if (it != g_windows.end())
       {
         delete it->second;
+#ifndef AO2_LINUX_VULKAN
         if (g_own_drawer && !g_own_drawer->HasDialogs())
         {
           ao2::gpu::overlay::Clear(ao2::gpu::overlay::kMenuLayer);
         }
+#endif
       }
     });
   }
-
-  void ShowNoticeDialog();
 
   void SetNotice(std::function<bool()> draw)
   {
@@ -3707,7 +3738,7 @@ namespace ao2::menu
       return; // native renderer: the next frame request draws it
     }
     g_window->app_context().CallInUIThreadDeferred([]() {
-      if (g_drawer && g_notice_on && !NoticeDialog::g_notice_dialog)
+      if (g_drawer && (g_notice_on || ao2::coop::status::HudWanted()) && !NoticeDialog::g_notice_dialog)
       {
         NoticeDialog::g_notice_dialog = true;
         new NoticeDialog(g_drawer);

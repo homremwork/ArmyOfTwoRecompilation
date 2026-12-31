@@ -56,13 +56,23 @@
 #include "coop.h"
 #include "coop_invite.h"
 #include "debug_menu.h"
+#ifndef AO2_LINUX_VULKAN
 #include "gpu/native/renderer.h"
+#endif
 #include "graphics_menu.h"
 #include "log_files.h"
 #include "mouse_aim.h"
 #include "ue3_reflect.h"
 
+#ifdef AO2_LINUX_VULKAN
+#include "host_controls.h"
+#else
 #include <windows.h>
+#endif
+#include "host_time.h"
+#include "runtime_symbol.h"
+#include <filesystem>
+#include <rex/ui/virtual_key.h>
 
 #include <algorithm>
 #include <atomic>
@@ -93,6 +103,7 @@ REXCVAR_DEFINE_STRING(ao2_menu_mouse_test_file, "", "Debug",
 
 namespace
 {
+  using Key = rex::ui::VirtualKey;
   constexpr uint32_t kClass = 52;
   constexpr uint32_t kPosition = 60;     // UIScreenObject.Position (UIScreenValue_Bounds: Value[4], ScaleType[4])
   constexpr uint32_t kHiddenWord = 92;   // UIScreenObject.bHidden
@@ -226,7 +237,7 @@ namespace
       return client;
     }
     client = 0;
-    uint32_t now = GetTickCount();
+    uint32_t now = ao2::host::Ticks();
     if (int32_t(now - next_search) < 0)
     {
       return 0;
@@ -519,14 +530,33 @@ namespace
     float u, v, aspect;
   };
 
+  bool Down(Key key)
+  {
+#ifdef AO2_LINUX_VULKAN
+    return ao2::host::Down(int(key));
+#else
+    return GetAsyncKeyState(int(key)) & 0x8000;
+#endif
+  }
+
   bool GameInFront()
   {
+#ifdef AO2_LINUX_VULKAN
+    return ao2::host::Focused();
+#else
     HWND hwnd = static_cast<HWND>(ao2::aspect::Window());
     return hwnd && GetForegroundWindow() == hwnd;
+#endif
   }
 
   bool CursorOnPicture(Cursor &c)
   {
+#ifdef AO2_LINUX_VULKAN
+    const auto p = ao2::host::Cursor();
+    if (!GameInFront() || !p.valid || !p.width || !p.height)
+      return false;
+    float sw = float(p.width), sh = float(p.height);
+#else
     HWND hwnd = static_cast<HWND>(ao2::aspect::Window());
     if (!GameInFront())
     {
@@ -538,11 +568,14 @@ namespace
     {
       return false;
     }
-    // The frame is letterboxed into the window (renderer.cpp, the present).
-    float gw = float(ao2::aspect::GuestWidth()), gh = float(ao2::aspect::GuestHeight());
     float sw = float(r.right), sh = float(r.bottom);
+#endif
+    // The frame is letterboxed into the window.
+    float gw = float(ao2::aspect::GuestWidth()), gh = float(ao2::aspect::GuestHeight());
     float scale = std::min(sw / gw, sh / gh);
     float vw = std::floor(gw * scale), vh = std::floor(gh * scale);
+    if (vw <= 0 || vh <= 0)
+      return false;
     c.u = (float(p.x) - std::floor((sw - vw) * 0.5f)) / vw;
     c.v = (float(p.y) - std::floor((sh - vh) * 0.5f)) / vh;
     c.aspect = gh / gw;
@@ -567,6 +600,11 @@ namespace
       y = c.v * w.vh;
       return true;
     }
+#ifdef AO2_LINUX_VULKAN
+    // Xenos cannot read back the tilted shell texture's UV coordinates.
+    // Leave those widgets to the title's own keyboard/pad navigation.
+    return false;
+#else
     float u, v;
     if (!ao2::gpu::RendererMenuProbe(uint32_t(w.vw), uint32_t(w.vh), u, v))
     {
@@ -575,6 +613,7 @@ namespace
     x = u * w.vw;
     y = v * w.lh;
     return true;
+#endif
   }
 
   // The widget under the cursor and the cursor in its space. On the slabs
@@ -635,9 +674,9 @@ namespace
     {
       return false;
     }
-    if (int32_t(GetTickCount() - next_read) >= 0)
+    if (int32_t(ao2::host::Ticks() - next_read) >= 0)
     {
-      next_read = GetTickCount() + 500;
+      next_read = ao2::host::Ticks() + 500;
       x = y = -1.0f;
       if (FILE *f = std::fopen(path.c_str(), "r"))
       {
@@ -670,10 +709,7 @@ namespace
     // rexruntime.dll's rex_input_set_mouse_look: the driver lets the cursor go
     // or captures it again (nothing with a runtime without it).
     using Fn = void (*)(uint32_t);
-    static Fn set_mouse_look = []() -> Fn {
-      HMODULE runtime = GetModuleHandleW(L"rexruntime.dll");
-      return runtime ? reinterpret_cast<Fn>(GetProcAddress(runtime, "rex_input_set_mouse_look")) : nullptr;
-    }();
+    static Fn set_mouse_look = ao2::host::RuntimeSymbol<Fn>("rex_input_set_mouse_look");
     if (set_mouse_look)
     {
       set_mouse_look(menu ? 0 : 1);
@@ -792,11 +828,11 @@ namespace
   uint32_t AddExit(PPCContext &ctx, uint8_t *base, uint32_t scene)
   {
     static uint32_t next_try = 0;
-    if (int32_t(GetTickCount() - next_try) < 0)
+    if (int32_t(ao2::host::Ticks() - next_try) < 0)
     {
       return 0;
     }
-    next_try = GetTickCount() + 2000;
+    next_try = ao2::host::Ticks() + 2000;
     uint32_t extras = ChildrenOf(base, scene).Find(base, "Extras");
     uint32_t button = extras ? CloneExtras(ctx, base, scene, extras) : 0;
     if (!button)
@@ -821,11 +857,11 @@ namespace
       return label;
     }
     static uint32_t next_try = 0;
-    if (!menu || int32_t(GetTickCount() - next_try) < 0)
+    if (!menu || int32_t(ao2::host::Ticks() - next_try) < 0)
     {
       return 0;
     }
-    next_try = GetTickCount() + 2000;
+    next_try = ao2::host::Ticks() + 2000;
     uint32_t extras = ChildrenOf(base, menu).Find(base, "Extras");
     uint32_t label = extras ? CloneExtras(ctx, base, help, extras) : 0;
     if (!label)
@@ -1024,14 +1060,15 @@ namespace
   void PollUiDump(const uint8_t *base, const std::vector<uint32_t> &scenes)
   {
     static uint32_t next_check = 0;
-    if (int32_t(GetTickCount() - next_check) < 0)
+    if (int32_t(ao2::host::Ticks() - next_check) < 0)
     {
       return;
     }
-    next_check = GetTickCount() + 500;
-    if (GetFileAttributesA("ui_dump.trigger") != INVALID_FILE_ATTRIBUTES)
+    next_check = ao2::host::Ticks() + 500;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file("ui_dump.trigger", ec) &&
+        std::filesystem::remove("ui_dump.trigger", ec))
     {
-      DeleteFileA("ui_dump.trigger");
       DumpUi(base, scenes);
     }
   }
@@ -1349,7 +1386,7 @@ namespace
       w = Walk{};
       return 0;
     }
-    uint32_t tick = GetTickCount();
+    uint32_t tick = ao2::host::Ticks();
     if (w.phase > 0)
     {
       if (tick - w.since < kWalkPressMs)
@@ -1520,11 +1557,11 @@ namespace
     if (lobby != lobby_seen)
     {
       lobby_seen = lobby;
-      lobby_since = GetTickCount();
+      lobby_since = ao2::host::Ticks();
     }
     uint32_t top = scenes.empty() ? 0 : scenes.back();
     if (hold == 0 && lobby && top && top != lobby && top != closed && confirmation &&
-        ao2::ue3::IsA(base, top, confirmation) && GetTickCount() - lobby_since < 5000 && ao2::invite::HostsGame())
+        ao2::ue3::IsA(base, top, confirmation) && ao2::host::Ticks() - lobby_since < 5000 && ao2::invite::HostsGame())
     {
       closed = top;
       hold = 4;
@@ -1584,7 +1621,7 @@ namespace ao2::menumouse
   // kept, the other widgets of its scene are not given the focus.
   bool RefuseFocus(const uint8_t *base, uint32_t widget)
   {
-    if (!g_kept || g_polling || widget == g_kept || int32_t(GetTickCount() - g_kept_until) >= 0)
+    if (!g_kept || g_polling || widget == g_kept || int32_t(ao2::host::Ticks() - g_kept_until) >= 0)
     {
       return false;
     }
@@ -1610,14 +1647,16 @@ namespace ao2::menumouse
       // The players window (invites) or the debug menu is up, or the
       // Controls page waits for a key: the mouse and Enter / Esc
       // are theirs, nothing reaches the game's menus.
+#ifndef AO2_LINUX_VULKAN
       ao2::gpu::RendererSetMenuProbe(0, 0, 0, 0);
+#endif
       g_inject_polls = 0;
       g_hover = 0;
       g_walk = Walk{};
       g_last_u = g_last_v = -1.0f;
-      g_left = GetAsyncKeyState(VK_LBUTTON) & 0x8000;
-      g_enter = GetAsyncKeyState(VK_RETURN) & 0x8000;
-      g_esc = GetAsyncKeyState(VK_ESCAPE) & 0x8000;
+      g_left = Down(Key::kLButton);
+      g_enter = Down(Key::kReturn);
+      g_esc = Down(Key::kEscape);
       g_enter_menu = g_esc_menu = false;
       return;
     }
@@ -1701,8 +1740,8 @@ namespace ao2::menumouse
       // is pressed: the Esc that opened the pause menu stays Start until let go.
       bool front = GameInFront();
       // Not one pressed in a window of ours (the Esc that closed it).
-      bool enter = front && (GetAsyncKeyState(VK_RETURN) & 0x8000) && !ao2::menu::HeldFromMenu(VK_RETURN);
-      bool esc = front && (GetAsyncKeyState(VK_ESCAPE) & 0x8000) && !ao2::menu::HeldFromMenu(VK_ESCAPE);
+      bool enter = front && (Down(Key::kReturn)) && !ao2::menu::HeldFromMenu(int(Key::kReturn));
+      bool esc = front && (Down(Key::kEscape)) && !ao2::menu::HeldFromMenu(int(Key::kEscape));
       if ((enter && !g_enter) || (esc && !g_esc))
       {
         bool menu = KeysMenu(base, scenes);
@@ -1717,9 +1756,9 @@ namespace ao2::menumouse
       // looks pressed here: it would open the pause menu Esc has just closed.
       if (esc && g_esc_menu)
       {
-        g_esc_back_until = GetTickCount64() + kEscStartLate;
+        g_esc_back_until = ao2::host::Ticks64() + kEscStartLate;
       }
-      else if ((buttons & kButtonStart) && GetTickCount64() < g_esc_back_until)
+      else if ((buttons & kButtonStart) && ao2::host::Ticks64() < g_esc_back_until)
       {
         buttons &= uint16_t(~kButtonStart);
         store_buttons();
@@ -1761,12 +1800,14 @@ namespace ao2::menumouse
     // in the game the HUD's scenes stay on the stack, and after the pause menu
     // the cursor would never go back to the camera.
     SetMenuMode(menu || (g_menu && !scenes.empty() && ao2::mouse::InFrontEnd() && REXCVAR_GET(ao2_menu_mouse)));
-    bool left = GetAsyncKeyState(VK_LBUTTON) & 0x8000;
+    bool left = Down(Key::kLButton);
     bool left_pressed = left && !g_left;
     g_left = left;
     if (!menu)
     {
+#ifndef AO2_LINUX_VULKAN
       ao2::gpu::RendererSetMenuProbe(0, 0, 0, 0);
+#endif
       g_inject_polls = 0;
       g_hover = 0;
       g_walk = Walk{};
@@ -1782,6 +1823,7 @@ namespace ao2::menumouse
       // The button is the real mouse's, maybe clicking another window.
       left_pressed = left = false;
     }
+#ifndef AO2_LINUX_VULKAN
     // The slabs: the renderer finds the menu's texture under the cursor.
     const Widget *slab = nullptr;
     for (const Widget &w : widgets)
@@ -1795,6 +1837,7 @@ namespace ao2::menumouse
     ao2::gpu::RendererSetMenuProbe(slab && on_picture ? uint32_t(slab->vw) : 0, slab ? uint32_t(slab->vh) : 0,
                                    uint32_t(std::max(cursor.u, 0.0f) * float(ao2::aspect::GuestWidth())),
                                    uint32_t(std::max(cursor.v, 0.0f) * float(ao2::aspect::GuestHeight())));
+#endif
     if (on_picture)
     {
       if (g_last_u < 0.0f)
@@ -1805,19 +1848,19 @@ namespace ao2::menumouse
       }
       if (std::fabs(cursor.u - g_last_u) + std::fabs(cursor.v - g_last_v) > 0.002f)
       {
-        g_moved = GetTickCount();
+        g_moved = ao2::host::Ticks();
         g_last_u = cursor.u;
         g_last_v = cursor.v;
       }
-      bool moving = g_moved && GetTickCount() - g_moved < kMoveWindow;
+      bool moving = g_moved && ao2::host::Ticks() - g_moved < kMoveWindow;
       float x, y;
       const Widget *hit = Hit(widgets, cursor, x, y);
       if (test)
       {
         static uint32_t next_log = 0;
-        if (int32_t(GetTickCount() - next_log) >= 0)
+        if (int32_t(ao2::host::Ticks() - next_log) >= 0)
         {
-          next_log = GetTickCount() + 1000;
+          next_log = ao2::host::Ticks() + 1000;
           Logf("test cursor %.0f %.0f: %s at %.1f %.1f\n", cursor.u * ao2::aspect::GuestWidth(),
                cursor.v * ao2::aspect::GuestHeight(),
                hit ? ao2::ue3::ObjectName(base, hit->object).c_str() : "nothing", x, y);
@@ -1835,7 +1878,7 @@ namespace ao2::menumouse
       // character picked there comes back from the lobby: an option clicked
       // keeps it while the cursor stays on it (a few seconds after the last
       // click), so the next click does not go round by the slot.
-      if (g_kept && (!hit || hit->object != g_kept || int32_t(GetTickCount() - g_kept_until) >= 0))
+      if (g_kept && (!hit || hit->object != g_kept || int32_t(ao2::host::Ticks() - g_kept_until) >= 0))
       {
         g_kept = 0;
       }
@@ -1860,7 +1903,7 @@ namespace ao2::menumouse
         if (hit->kind == Kind::kValue)
         {
           g_kept = hit->object;
-          g_kept_until = GetTickCount() + 3000;
+          g_kept_until = ao2::host::Ticks() + 3000;
         }
         if (focused == hit->object && g_walk.target == 0)
         {

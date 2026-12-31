@@ -57,7 +57,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef AO2_LINUX_VULKAN
+#include "host_controls.h"
+#else
 #include <windows.h>
+#endif
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -81,7 +85,9 @@ namespace
   constexpr uint32_t kRectsPerMode = 3;
   constexpr uint32_t kOriginalWidth = 1280, kOriginalHeight = 720;
 
+#ifndef AO2_LINUX_VULKAN
   std::atomic<HWND> g_window{nullptr};
+#endif
   std::atomic<uint32_t> g_width{kOriginalWidth}, g_height{kOriginalHeight};
 
   uint32_t LoadU32(const uint8_t *base, uint32_t addr)
@@ -99,6 +105,11 @@ namespace
   // Window client area, else its monitor, else the primary monitor.
   double WindowAspect()
   {
+#ifdef AO2_LINUX_VULKAN
+    const auto size = ao2::host::Cursor();
+    if (size.width && size.height)
+      return double(size.width) / size.height;
+#else
     HWND hwnd = g_window.load();
     RECT r = {};
     if (hwnd && GetClientRect(hwnd, &r) && r.right > 0 && r.bottom > 0 && !IsIconic(hwnd))
@@ -113,6 +124,7 @@ namespace
     {
       return double(mi.rcMonitor.right - mi.rcMonitor.left) / double(mi.rcMonitor.bottom - mi.rcMonitor.top);
     }
+#endif
     return 16.0 / 9.0;
   }
 
@@ -234,6 +246,7 @@ namespace
 
 namespace ao2::aspect
 {
+#ifndef AO2_LINUX_VULKAN
   void SetWindow(void *native_window_handle)
   {
     g_window = static_cast<HWND>(native_window_handle);
@@ -242,6 +255,7 @@ namespace ao2::aspect
   {
     return g_window.load();
   }
+#endif
   uint32_t GuestWidth()
   {
     return g_width;
@@ -257,10 +271,12 @@ extern "C" REX_FUNC(__imp__sub_82B0FA20);
 extern "C" REX_FUNC(sub_82B0FA20)
 {
   ApplyAspect(ctx, base);
+#ifndef AO2_LINUX_VULKAN
   if (REXCVAR_GET(ao2_d3d_trace)) [[unlikely]]
   {
     D3DTraceEnter(kCreateDevice, ctx);
   }
+#endif
   __imp__sub_82B0FA20(ctx, base);
 }
 
