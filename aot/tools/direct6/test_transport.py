@@ -12,6 +12,7 @@ from datagrams import Fragments, encode, MAX_PART, MAX_SIZE, valid
 import manifest
 from peer import compare, endpoint
 from play import flags
+from test_package_windows import WindowsTransfer  # also discovered by this CTest entry point
 
 
 class Protocol(unittest.TestCase):
