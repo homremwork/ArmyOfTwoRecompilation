@@ -62,6 +62,7 @@
 #include "cheats.h"
 #include "console_cmd.h"
 #include "coop.h"
+#include "coop_diagnostics.h"
 #include "log_files.h"
 #include "ue3_reflect.h"
 #include "versus_bots.h"
@@ -152,7 +153,8 @@ namespace
   {
     if (FILE *f = Log())
     {
-      std::fprintf(f, format, args...);
+      if constexpr (sizeof...(args)) std::fprintf(f, format, args...);
+      else std::fputs(format, f);
       std::fflush(f);
     }
   }
@@ -358,6 +360,9 @@ namespace
     else if (std::sscanf(command.c_str(), "checkpoint %39s %d", name, &difficulty) == 2 && ValidName(name) &&
              difficulty >= 0 && difficulty <= 2)
     {
+      // A 1..99 sender tag can collide and start debug travel twice.
+      // Keep native campaign checkpoint handling completely separate.
+      if (ao2::diagnostics::Managed()) return;
       g_load = {true, name, difficulty, ao2::coop::OnlineLockstep(base), mine};
     }
     else if (command.rfind("vbots ", 0) == 0)
@@ -375,6 +380,11 @@ namespace ao2::coop::cmd
 {
   void Send(std::string line)
   {
+    if (ao2::diagnostics::Managed() && line.starts_with("checkpoint"))
+    {
+      ao2::diagnostics::Event("debug checkpoint travel disabled for managed sessions");
+      return;
+    }
     std::string symbols;
     for (char c : line)
     {
