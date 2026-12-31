@@ -229,6 +229,17 @@ if(AO2_USA)
     set_property(SOURCE src/main.cpp src/lobby_router.cpp APPEND PROPERTY COMPILE_DEFINITIONS AO2_USA)
 endif()
 
+# Legacy SDK 1406e1b lowers vlogefp to log2f. New SDKs using vector estimates
+# have a different contract. Do not mix the two math profiles in one session.
+option(AO2_LEGACY_LOG2F "Route Linux legacy SDK log2f calls to DetLog2" OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND AO2_LEGACY_LOG2F)
+    target_compile_options(armyoftworecomp PRIVATE -ffp-contract=off)
+    if(TARGET armyoftworecomp_recomp)
+        target_compile_definitions(armyoftworecomp_recomp PRIVATE AO2_LEGACY_LOG2F=1)
+        target_compile_options(armyoftworecomp_recomp PRIVATE -ffp-contract=off -fno-builtin-log2f)
+    endif()
+endif()
+
 # Cheaper stack accesses in the recompiled code (see src/recomp_memory.h);
 # included after the generated precompiled header.
 if(TARGET armyoftworecomp_recomp)

@@ -14,6 +14,13 @@
 
 #include <type_traits>
 
+#if defined(__linux__) && defined(AO2_LEGACY_LOG2F)
+// GCC and Clang on ELF. Restrict the alias to this object target so host
+// math, the SDK and system libraries still call their own log2f.
+#include <cmath>
+extern "C" float log2f(float) noexcept __asm__("ao2_legacy_det_log2f");
+#endif
+
 namespace ao2::recomp
 {
   // "ctx.r1.u32" or "ctx.r1.u32 + <decimal>" / "ctx.r1.u32 + -<decimal>".

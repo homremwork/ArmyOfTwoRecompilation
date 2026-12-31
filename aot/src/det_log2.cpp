@@ -10,7 +10,9 @@
 #include <cstring>
 #include <limits>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace
 {
@@ -54,6 +56,7 @@ float DetLog2(float value)
   return float(double(e) + ln * kInvLn2);
 }
 
+#ifdef _WIN32
   // The executable's import table entry of `name` (any DLL) to `target`.
   bool PatchImport(const char *name, void *target)
   {
@@ -96,4 +99,12 @@ float DetLog2(float value)
 
   // Before main: the game's code runs only after startup.
   const bool g_patched = PatchImport("log2f", reinterpret_cast<void *>(&DetLog2));
+#endif
 } // namespace
+
+#ifdef __linux__
+extern "C" float ao2_legacy_det_log2f(float value) noexcept
+{
+  return DetLog2(value);
+}
+#endif
