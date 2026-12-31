@@ -1,5 +1,7 @@
 # Cross-compiling Windows host tools on Linux
 
+**Player delivery** · Use the [self-contained Windows ZIP](../../../SINGLE_LINUX_BUILD.md#4-check-windows-before-bringing-over-the-game). The standalone commands below describe individual component tests for maintainers. The player runs RUN CHECKS.cmd with no installed Python.
+
 This build uses LLVM-MinGW UCRT and the existing B sources. It requires no Xbox files, ReXGlue compilation, GPU, MSVC installation or Wine. No executable, third-party library or private key is checked in.
 
 ## Build and inspect

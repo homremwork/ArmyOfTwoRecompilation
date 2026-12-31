@@ -1,12 +1,12 @@
 # Build both x86-64 targets on one Linux machine
 
-Use the **current variant-b checkout** for this route. The historical `d143e95` baseline in [STAGE2_HANDOFF.md](STAGE2_HANDOFF.md) predates the cross compiler support. Keep the hardware, solo checkpoint, IPv6 and recovery gates from that handoff. Replace its two separate build and seal procedures with this one.
+Use the **current variant-b checkout**. The Linux operator builds and packages both platforms. Give the Windows partner the new version ZIP and [these player instructions](WINDOWS_PLAYER.md). See [the Stage 2 handoff](STAGE2_HANDOFF.md) for hardware gates.
 
 **Status** · Linux can produce native ELF tools, a Windows AMD64 ReXGlue DLL and Windows EXEs from source. The private final game build path requires genuine EU TU2 inputs. No game executable, title code, disc content, update, user credentials or compiled binaries are stored in Git. Neither a full game link nor mixed-OS campaign play has been verified here.
 
 | Task | Arch Linux, Ryzen 5 5600 and Arc A770 | Windows 10, i5-7600 and GTX 1050 Ti |
 |---|---|---|
-| Compile | Both targets, one Linux-hosted Clang distribution, separate SDK clones and CMake trees | No compiler, Visual Studio, Windows SDK or Git required |
+| Compile | Both targets, one Linux-hosted Clang distribution, separate SDK clones and CMake trees | No Python installation, pip, compiler, Windows SDK or Git required |
 | Generate title C++ | Run the native Linux generator once, verify the TU2 log, keep the output private | No generator runs on this machine |
 | Render | ReXGlue Xenos Vulkan | Existing in-process D3D12 backend |
 | Test | Run Linux tools, inspect PE files, compare package IDs | Run the native Windows checks, then test the private Windows package |
@@ -33,12 +33,16 @@ tar -xf "$base/$archive" --strip-components=1 --no-same-owner -C "$tc"
 "$tc/bin/x86_64-w64-mingw32-clang++" --version
 python3 -m venv "$base/env"
 py="$base/env/bin/python"
-"$py" -m pip install -r aot/tools/direct6/requirements.txt
+"$py" -m pip install -r aot/tools/direct6/requirements.txt packaging==26.3
+cache="$base/windows-runtime-cache"
+"$py" -B aot/tools/portable_runtime.py fetch --cache "$cache"
 "$py" -B aot/tools/direct6/check_peer.py self-test
 pair=aot/tools/build_pair.py
 ```
 
 Record the exact Git tree and check for Clang 23.1.8 on `x86_64-unknown-linux-gnu` and `x86_64-w64-windows-gnu`. The tested [LLVM-MinGW archive](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215) reports LLVM revision `8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3`. Keep a working native linker and C++ headers on Arch. Do not set global MinGW include paths. No Wine, Proton or Windows emulator is used.
+
+The explicit fetch downloads only the Windows x64 CPython 3.14.11 embeddable distribution and four pinned Windows wheels from their official hosts. [The lockfile](aot/tools/portable_runtime.lock.json) records URLs, sizes and SHA-256. Keep the cache for every build. Staging is offline, checks the complete dependency set and PE imports, and isolates the bundled interpreter from installed Python, the working directory and user site packages.
 
 ## 2. Run the short test first
 
@@ -93,28 +97,17 @@ For the optional application audit before title generation, use the commands bel
 
 ## 4. Check Windows before bringing over the game
 
-Use fresh, trusted outputs. The kit contains nine selected PE test programs, three DLLs and the test helpers. It includes neither the standalone lobby server nor a game. Transfer this ZIP privately between your machines. Compare its SHA-256 through a separate trusted channel before extracting.
+Use fresh, trusted outputs. Build this independent kit on Linux.
 
 ```bash
-"$py" -B aot/tools/windows_checks.py pack --smoke "$smoke" --probes "$win" --out "$base/checks-r01.zip"
+"$py" -B aot/tools/windows_portable.py --cache "$cache" --sdk "$base/sdk-windows" \
+    --toolchain "$tc" --out "$base/AO2-Windows-Checks.zip" checks \
+    --smoke "$smoke" --probes "$win"
 ```
 
-On Windows use PowerShell in a private directory with 64-bit Python 3.11+ and the ZIP. Stop on errors. Keep ports 39470 and 39471 free for the local tests.
+Send only that ZIP privately. The Windows partner chooses **Extract All** and double-clicks **RUN CHECKS.cmd**. No separate installation, scripting or game inputs are required. The kit includes nine selected test programs, three application DLLs, the private interpreter, its dependencies and their notices. The optional shader dump checker and standalone lobby server stay on Linux. Keep loopback ports 39470 and 39471 free.
 
-```powershell
-$expected = Read-Host "Trusted checks archive SHA-256"
-if ((Get-FileHash .\checks-r01.zip -Algorithm SHA256).Hash -ne $expected) { throw "Wrong test kit" }
-Expand-Archive .\checks-r01.zip -DestinationPath .\checks-r01
-py -3 -m venv .\env
-if ($LASTEXITCODE) { throw "venv failed" }
-$python = ".\env\Scripts\python.exe"
-& $python -m pip install -r .\checks-r01\direct6\requirements.txt
-if ($LASTEXITCODE) { throw "dependency installation failed" }
-& $python -B .\checks-r01\windows_checks.py run
-if ($LASTEXITCODE) { throw "Preserve the console output and stop here" }
-```
-
-This exercises CNG identity persistence and signatures, software and hardware exception handling, the log2f hook, Unicode file paths, texture conversion, the SDK diagnostic profiles and protected IPv6 loopback. Two isolated probes deliberately read their own protected memory. An unhandled exception, missing DLL, diagnostic mismatch or failed admission test is a real failure. Save the first failing command and exit code. The optional `xenos_hlsl_test.exe` stays on the builder until local shader dumps exist.
+Checks cover CNG identity, software and hardware exception handling, the log2f hook, Unicode file paths, texture conversion, the diagnostic profiles, automatic run labels and protected IPv6 loopback. Two isolated tests intentionally read their own protected memory. An unhandled exception, missing DLL, diagnostic mismatch or failed admission is a real failure. Save the first failing command and exit code privately.
 
 ## 5. Generate once and build the private pair
 
@@ -129,21 +122,39 @@ git status -sb
 
 The controller first runs the native generator and looks for the patch transition `0.0.0.1` → `0.0.2.1`. It builds and seals Linux, verifies the content and source contract, and copies only the generated C++ inputs and CMake fragments into the Windows build. The Windows graph has no target generator invocation. Both use `-O2`, line tables, no LTO or PGO, no fast math and no floating point contraction. The CPU policy applies to the host and generated code. The Windows SDK uses an x86-64-v2 baseline. The Linux deterministic log2f redirect and Windows import hook differ. Test actual arithmetic and checkpoint progression on both CPUs.
 
-A successful command prints a shared pair ID and two Windows transfer digests. Send **only** `transfer/r01` for the private game install. The [Windows transfer guide](aot/tools/direct6/WINDOWS_TRANSFER.md#windows-recipient) explains how to verify, bind separate local assets and select the partner package. Leave generated sources, PDBs, SDK directories and build logs private on Linux. When both games are stopped, select the same version on Arch.
+A successful build writes `windows-zips/r01.zip` and prints its SHA-256 and the shared pair ID. The default cache is `$base/windows-runtime-cache`. If you relocated it, pass `--runtime-cache "$cache"`. Transfer **only the new ZIP** privately using a trusted channel. Keep `transfer/r01`, generated sources, private receipts, PDBs, the SDK and build logs on the Linux machine. If packaging alone fails, see [Repack a completed build](aot/tools/direct6/WINDOWS_TRANSFER.md). The Windows player uses **Extract All** into a new local folder and follows [the Windows guide](WINDOWS_PLAYER.md).
+
+With both games stopped, select the version **on Linux only**.
 
 ```bash
 "$py" -B aot/tools/direct6/manifest.py select "$base/versions" "$version"
 ```
 
-Use the solo test in [the handoff](STAGE2_HANDOFF.md) on each PC. Then follow [the IPv6 field guide](aot/tools/direct6/README.md) with the installed helper paths. Skip the older build and seal instructions. Both peers must report `ADMITTED`. Run PLAY first, then a short synchronized TRACE on the same pair for a failure. Keep the saves, state and keys separate per player. Verify 720p on each GPU. The controller never changes the active version.
+Use the solo test in [the handoff](STAGE2_HANDOFF.md) on Arch and **SOLO.cmd** on Windows. Complete **SETUP.cmd** and the one-time exchange of public certificates before launching the Linux host. See [the two-PC field guide](aot/tools/direct6/README.md). Run PLAY first. The Linux host supplies fresh diagnostic labels to its pinned partner. Use a short TRACE on both systems for a failure. The Windows partner clicks **DEBUG TRACE.cmd** in the same folder. This preserves the optimized simulation and requires no separate debug installation.
 
-For a repair, commit the source change locally, set `version=r02` and rerun `game` with the same `opts` and a fresh output name. Update `linux` and `win` paths before verification. A valid existing seal can be rechecked after an interruption. If generation left an unsealed partial tree, preserve the logs and choose a new version. Keep prior versions and each player's compatible save backup for rollback. Never combine one old binary with one new binary.
+### Additional debug information and updates
+
+If the recorder does not identify a fault, build a **separate matched pair** with `--debug-host` on Linux. The host applications use `-Og -g`, with the Release ABI, `NDEBUG` and strict arithmetic. The SDK and generated code stay optimized. Keep symbols and debugging tools on Linux. The Windows ZIP has the same launchers and a different pair ID. Both machines need the same build policy. Use a new version and separate SDK clones for parallel builds. Sequential builds with an unchanged SDK and compiler can reuse the prepared clones.
+
+```bash
+version=r01-debug
+"$py" -B "$pair" game --debug-host --version "$version" "${opts[@]}"
+"$py" -B aot/tools/direct6/manifest.py select "$base/versions" "$version"
+```
+
+For a repair, commit the source change locally, set `version=r02` and rerun `game` **without** `--debug-host` using the same `opts`. Refresh `linux` and `win` paths before verification. Select the matching version on Linux and have the partner extract the new ZIP separately. Run PLAY from the new folder. Keep the previous pair and compatible save backups for rollback. An already sealed build can be rechecked after an interruption. If generation left an unsealed partial tree, preserve the logs and choose a new version.
+
+## Portable Windows follow-up
+
+The portable route supersedes the older two-machine build and Python-dependent test ZIP. Linux tests passed for 15 player setup cases, six portable packaging and launch cases, five pinned-runtime checks, ten controller checks, two Windows IPv6 address and Unicode credential checks and 16 protocol/transfer tests. The 17 Linux CTests also passed and include some of the same coverage. With the new label handoff the Linux SDK completed three PLAY and two TRACE sessions on IPv6 loopback and detected mismatched profiles. The separate checks ZIP passed CRC, helper inventory and PE verification. Its extracted helper scripts ran three synthetic sessions and a rejection using a Linux test executable.
+
+Both debug configurations passed the flag audit. Five Linux objects and four Windows objects compiled with debug sections. The title-free checks use real cross-built Windows test binaries. The private game ZIP tests use generic PE fixtures and synthetic text. Native Windows execution, actual title generation, the final game pair, hardware rendering and campaign play are still pending.
 
 ## Stage 1 evidence and limits
 
 The build host was Debian 13 x86-64 with CMake 4.5.2, Ninja 1.13.2.git.kitware.jobserver-pipe-1 and Python 3.12.14. Arch Linux remains a hardware-stage check. These results use [the implementation through aa0c6d4](https://github.com/homremwork/ArmyOfTwoRecompilation/tree/aa0c6d42c445a80fd954d1aa6f59cc8ee368149b). For actual game packages always use a single clean, current tree on the builder. Documentation commits change the tree ID too.
 
-- The combined smoke run passed nine controller tests and 17 Linux CTests. Seven Windows standalone EXEs passed static PE checks. Linux also passed 15 individual protocol and transfer tests, including eight private transfer cases using unrelated PE fixtures. These overlap CTest.
+- The earlier combined smoke run passed nine controller tests and 17 Linux CTests. Seven Windows standalone EXEs passed static PE checks. Linux also passed 15 individual protocol and transfer tests, including eight private transfer cases using unrelated PE fixtures. These overlap CTest.
 - Linux Release completed the native generator, runtime, Xenos plugin and five probe links with the pinned compiler. The local SDK clone lacked tags and reported `0.10.0.0-dev.unknown`. Git revision and overlay checks passed. Input ownership, Unicode paths, host controls and Xenos Vulkan factory creation passed. The latter creates a plugin without guest setup or rendering. PLAY and TRACE each passed the 26-key SDK diagnostic fixture.
 - Two Linux processes passed the SDK TCP service and session probes. Protected IPv6 loopback with the real local EA handlers and SDK completed three PLAY and two TRACE cycles. The Windows ZIP passed CRC and content checks. Its extracted Python helpers drove three Linux fixture cycles and refused mismatched profiles. These tests used no public services or Windows execution.
 - The combined controller configured both trees with the same Clang 23.1.8 distribution. The full Linux build used the native driver and the Windows targets were built directly with CMake and Ninja. The Windows build linked `rexruntime.dll`, its import archive and PDB plus six EXEs including the SDK exception probe. In a separate controller configuration, all 847 compilation commands and seven selected links matched the Windows build after normalizing paths. Static inspection resolved 40 unique named imports from ReXGlue, 240 from libc++ and nine from libunwind. System DLL availability needs native Windows validation.
