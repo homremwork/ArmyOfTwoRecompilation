@@ -8,6 +8,7 @@
  */
 
 #include "xlive_net.h"
+#include "../../loop6.h"
 
 #include <algorithm>
 #include <atomic>
@@ -55,6 +56,10 @@ std::string LogFilePath(const char* name) {
 #include <unistd.h>
 #endif
 
+REXCVAR_DEFINE_STRING(net_loop6_role, "", "Network",
+                      "Two-peer IPv6 loopback role: host or partner. Empty keeps IPv4.");
+REXCVAR_DEFINE_BOOL(net_loop6_bridge, false, "Network",
+                    "Send loopback datagrams to the local peer helper. Requires net_loop6_role.");
 REXCVAR_DEFINE_STRING(net_bind_ip, "", "Network",
                       "Local IPv4 to use for online play (empty = auto-detect). Set this to your "
                       "VPN adapter address (Radmin/ZeroTier/Tailscale) when playing over a VPN.");
@@ -76,7 +81,65 @@ REXCVAR_DEFINE_BOOL(net_trace_kernel, false, "Network",
 REXCVAR_DEFINE_UINT32(net_search_timeout_ms, 1200, "Network",
                       "How long a session search waits for hosts to answer.");
 
+namespace rex::net::loop6 {
+
+const Config& Settings() {
+  static const Config config = [] {
+    Config c{};
+    const std::string role = REXCVAR_GET(net_loop6_role);
+    c.bridge = REXCVAR_GET(net_loop6_bridge);
+    c.enabled = !role.empty() || c.bridge;
+    if (role != "host" && role != "partner") return c;
+    c.slot = role == "partner" ? 1 : 0;
+    uint32_t base = REXCVAR_GET(net_discovery_port);
+    // The local peer helper currently has a fixed XAM listener destination.
+    if (base < 1024 || base > 65534 || (c.bridge && base != 36020)) return c;
+    for (uint32_t pair : {kGameBase, kQueryBase, kDiscoveryBridge, kGameBridge}) {
+      if (base <= pair + 1 && base + 1 >= pair) return c;
+    }
+    c.discovery = static_cast<uint16_t>(base);
+    c.valid = true;
+    return c;
+  }();
+  return config;
+}
+
+uint64_t Open(int type, int protocol) {
+  if (!Settings().valid) {
+    Reject();
+    return uint64_t(-1);
+  }
+  auto socket6 = socket(AF_INET6, type, protocol);
+  if (uint64_t(socket6) == uint64_t(-1)) return uint64_t(-1);
+#if !REX_PLATFORM_WIN32
+  // select() in the discovery and overlapped paths uses a fixed-size fd_set.
+  if (socket6 >= FD_SETSIZE) {
+    close(socket6);
+    errno = EMFILE;
+    return uint64_t(-1);
+  }
+#endif
+  int yes = 1;
+  if (setsockopt(socket6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&yes), sizeof(yes))) {
+#if REX_PLATFORM_WIN32
+    int error = WSAGetLastError();
+    closesocket(socket6);
+    WSASetLastError(error);
+#else
+    int error = errno;
+    close(socket6);
+    errno = error;
+#endif
+    return uint64_t(-1);
+  }
+  return socket6;
+}
+
+}  // namespace rex::net::loop6
+
 namespace rex::kernel::xam::live {
+
+namespace loop6 = rex::net::loop6;
 
 using rex::system::KernelState;
 
@@ -202,6 +265,7 @@ struct Peer {
 
 struct State {
   std::once_flag started;
+  std::mutex loop_query_mutex;
   uint32_t local_ip = 0;  // network order
   uint32_t bind_ip = 0;   // network order, 0 = INADDR_ANY
   uint8_t mac[6] = {};
@@ -248,6 +312,8 @@ std::string IpToString(uint32_t ip) {
 }
 
 std::vector<uint32_t> HostIps() {
+  const auto& config = loop6::Settings();
+  if (config.enabled) return {config.peer()};
   std::vector<uint32_t> out;
   std::string list = REXCVAR_GET(net_host_ip);
   size_t start = 0;
@@ -302,6 +368,15 @@ uint32_t DetectLocalIp() {
 }
 
 uint64_t OpenUdp(uint32_t bind_ip, uint16_t port, bool broadcast) {
+  const auto& config = loop6::Settings();
+  if (config.enabled) {
+    uint64_t s = loop6::Open(SOCK_DGRAM, IPPROTO_UDP);
+    if (s == uint64_t(-1)) return s;
+    auto addr = loop6::Endpoint(config.listen(port == 0));
+    if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) return s;
+    CloseSocket(s);
+    return uint64_t(-1);
+  }
   uint64_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (s == uint64_t(-1)) {
     return s;
@@ -360,13 +435,51 @@ bool ReadHeader(Reader& r, PacketType* type) {
   return r.ok && (title == ours || !title || !ours);
 }
 
-void SendPacket(uint64_t s, const Writer& w, uint32_t ip, uint16_t port) {
+// Both the raw loopback and helper paths pin the source port. A malformed
+// packet cannot select the IP or port to which we send a discovery reply.
+int ReceivePacket(uint64_t s, std::vector<uint8_t>& buf, bool client, sockaddr_in& from) {
+  const auto& config = loop6::Settings();
+  if (config.enabled) {
+    sockaddr_in6 src{};
+    socklen_t len = sizeof(src);
+    int n = recvfrom(s, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0,
+                     reinterpret_cast<sockaddr*>(&src), &len);
+    if (n <= 0) return n;
+    if (len != sizeof(src) || !loop6::Matches(src, config.target(client))) return 0;
+    from.sin_family = AF_INET;
+    from.sin_addr.s_addr = config.peer();
+    from.sin_port = src.sin6_port;
+    return n;
+  }
+  socklen_t len = sizeof(from);
+  return recvfrom(s, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0,
+                  reinterpret_cast<sockaddr*>(&from), &len);
+}
+
+void SendPacket(uint64_t s, const Writer& w, uint32_t ip, uint16_t port, bool client) {
+  const auto& config = loop6::Settings();
+  if (config.enabled) {
+    if (ip != config.peer()) return;
+    auto to = loop6::Endpoint(config.target(client));
+    auto n = sendto(s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
+                    reinterpret_cast<sockaddr*>(&to), sizeof(to));
+    if (n < 0) NetLog("Loopback discovery send failed on port {}", config.target(client));
+    return;
+  }
   sockaddr_in to = {};
   to.sin_family = AF_INET;
   to.sin_port = htons(port);
   to.sin_addr.s_addr = ip;
   sendto(s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
          reinterpret_cast<sockaddr*>(&to), sizeof(to));
+}
+
+bool ValidLoopAddress(const XNADDR& addr) {
+  const auto& config = loop6::Settings();
+  if (!config.enabled) return true;
+  uint32_t peer = config.peer();
+  return addr.ina == peer && addr.inaOnline == peer &&
+         !std::memcmp(addr.abOnline, &peer, sizeof(peer));
 }
 
 // Rewrites an XNADDR's addresses to the IP we actually reached the peer at.
@@ -380,10 +493,7 @@ void ResponderLoop() {
   std::vector<uint8_t> buf(65536);
   while (true) {
     sockaddr_in from = {};
-    socklen_t from_len = sizeof(from);
-    int n = recvfrom(st.responder_socket, reinterpret_cast<char*>(buf.data()),
-                     static_cast<int>(buf.size()), 0, reinterpret_cast<sockaddr*>(&from),
-                     &from_len);
+    int n = ReceivePacket(st.responder_socket, buf, false, from);
     if (n <= 0) {
       if (st.responder_socket == uint64_t(-1)) return;
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -403,7 +513,7 @@ void ResponderLoop() {
       r.bytes(&requester, sizeof(requester));
       uint64_t requester_xuid = r.get<uint64_t>();
       uint64_t filter_id = type == kQuery ? r.get<uint64_t>() : 0;
-      if (!r.ok) continue;
+      if (!r.ok || !ValidLoopAddress(requester)) continue;
 
       if (!IsLocalMac(requester.abEnet)) {
         PinAddress(&requester, src_ip);
@@ -445,7 +555,7 @@ void ResponderLoop() {
                        IpToString(src_ip), filtered.size());
         }
       }
-      SendPacket(st.responder_socket, w, src_ip, src_port);
+      SendPacket(st.responder_socket, w, src_ip, src_port, false);
     }
   }
 }
@@ -466,7 +576,12 @@ void Start() {
 #endif
 
   std::string bind_text = REXCVAR_GET(net_bind_ip);
-  st.bind_ip = bind_text.empty() ? 0 : ParseIp(bind_text);
+  const auto& loop = loop6::Settings();
+  if (loop.enabled && !loop.valid) {
+    NetLog("Invalid net_loop6_role or net_discovery_port. Network disabled.");
+    return;
+  }
+  st.bind_ip = loop.enabled ? loop.local() : ParseIp(bind_text);
   st.local_ip = st.bind_ip ? st.bind_ip : DetectLocalIp();
 
   char host[256] = {};
@@ -487,7 +602,8 @@ void Start() {
     st.mac[i] = static_cast<uint8_t>(st.identity_hash >> (8 * i));
   }
 
-  uint16_t port = static_cast<uint16_t>(REXCVAR_GET(net_discovery_port));
+  uint16_t port = loop.enabled ? loop.listen(false)
+                               : static_cast<uint16_t>(REXCVAR_GET(net_discovery_port));
   st.responder_socket = OpenUdp(st.bind_ip, port, true);
   if (st.responder_socket == uint64_t(-1)) {
     NetLog("WARNING: Could not bind discovery port {} - this instance cannot host", port);
@@ -507,6 +623,10 @@ void Exchange(PacketType type, uint64_t filter_id, const std::vector<uint32_t>& 
               bool broadcast, uint32_t timeout_ms, OnReply&& on_reply) {
   EnsureStarted();
   auto& st = state();
+  // A fixed query port gives each helper one unambiguous return route.
+  // Serialize only loopback searches. The responder uses its own socket.
+  std::unique_lock lock_query(st.loop_query_mutex, std::defer_lock);
+  if (loop6::Settings().enabled) lock_query.lock();
   uint64_t s = OpenUdp(st.bind_ip, 0, true);
   if (s == uint64_t(-1)) {
     return;
@@ -529,10 +649,10 @@ void Exchange(PacketType type, uint64_t filter_id, const std::vector<uint32_t>& 
   uint16_t port = static_cast<uint16_t>(REXCVAR_GET(net_discovery_port));
   auto send_all = [&]() {
     for (uint32_t ip : targets) {
-      SendPacket(s, w, ip, port);
+      SendPacket(s, w, ip, port, true);
     }
-    if (broadcast) {
-      SendPacket(s, w, htonl(INADDR_BROADCAST), port);
+    if (broadcast && !loop6::Settings().enabled) {
+      SendPacket(s, w, htonl(INADDR_BROADCAST), port, true);
     }
   };
 
@@ -554,9 +674,7 @@ void Exchange(PacketType type, uint64_t filter_id, const std::vector<uint32_t>& 
       continue;
     }
     sockaddr_in from = {};
-    socklen_t from_len = sizeof(from);
-    int n = recvfrom(s, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0,
-                     reinterpret_cast<sockaddr*>(&from), &from_len);
+    int n = ReceivePacket(s, buf, true, from);
     if (n <= 0) continue;
     Reader r{buf.data(), static_cast<size_t>(n)};
     PacketType rtype;
@@ -566,7 +684,7 @@ void Exchange(PacketType type, uint64_t filter_id, const std::vector<uint32_t>& 
     XNADDR peer = {};
     r.bytes(&peer, sizeof(peer));
     uint64_t peer_xuid = r.get<uint64_t>();
-    if (!r.ok || IsLocalMac(peer.abEnet)) continue;
+    if (!r.ok || !ValidLoopAddress(peer) || IsLocalMac(peer.abEnet)) continue;
     uint32_t src_ip = from.sin_addr.s_addr;
     PinAddress(&peer, src_ip);
     RememberPeer(src_ip, peer, peer_xuid);
@@ -819,7 +937,7 @@ std::vector<AdvertisedSession> SearchSessions(uint32_t timeout_ms) {
   std::vector<AdvertisedSession> results;
   std::set<uint64_t> seen;
   auto targets = HostIps();
-  bool broadcast = REXCVAR_GET(net_lan_discovery);
+  bool broadcast = !loop6::Settings().enabled && REXCVAR_GET(net_lan_discovery);
   NetLog("Searching for sessions ({} direct host(s), LAN broadcast {})",
                targets.size(), broadcast ? "on" : "off");
 

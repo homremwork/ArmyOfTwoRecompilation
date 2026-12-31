@@ -33,6 +33,8 @@
 
 #include <rex/net/socket.h>
 
+#include "../loop6.h"
+
 #if REX_PLATFORM_WIN32
 #include <WinSock2.h>
 
@@ -42,6 +44,7 @@
 #include <cerrno>
 #include <netinet/in.h>
 #include <netinet/ip.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -60,14 +63,31 @@ void NetLogLine(const std::string& line);
 
 namespace rex::system {
 
+namespace loop6 = rex::net::loop6;
+
 namespace {
+
+// Preserve the full endpoint in the debug queue, including IPv6 ports.
+struct Destination {
+  sockaddr_storage addr{};
+  socklen_t len{};
+
+  template <typename T>
+  void Set(const T& value) {
+    static_assert(sizeof(value) <= sizeof(addr));
+    std::memcpy(&addr, &value, sizeof(value));
+    len = sizeof(value);
+  }
+
+  const sockaddr* get() const { return reinterpret_cast<const sockaddr*>(&addr); }
+};
 
 // net_debug_delay_ms / net_debug_jitter_ms: datagrams wait here for their time.
 class DelayedSender {
  public:
   using clock = std::chrono::steady_clock;
 
-  void Send(uint64_t native_handle, const uint8_t* buf, uint32_t len, int flags, const sockaddr_in& addr,
+  void Send(uint64_t native_handle, const uint8_t* buf, uint32_t len, int flags, const Destination& addr,
             int delay_ms) {
     std::lock_guard lock(mutex_);
     if (!started_) {
@@ -94,7 +114,7 @@ class DelayedSender {
     uint64_t native_handle;
     std::vector<char> data;
     int flags;
-    sockaddr_in addr;
+    Destination addr;
   };
 
   void Run() {
@@ -113,7 +133,7 @@ class DelayedSender {
       queue_.erase(queue_.begin());
       lock.unlock();
       sendto(packet.native_handle, packet.data.data(), int(packet.data.size()), packet.flags,
-             reinterpret_cast<sockaddr*>(&packet.addr), sizeof(packet.addr));
+             packet.addr.get(), packet.addr.len);
       lock.lock();
     }
   }
@@ -150,6 +170,52 @@ void ToGuest(const sockaddr_in& in, XSOCKADDR_IN* out) {
   out->sin_port = ntohs(in.sin_port);
   out->sin_addr = in.sin_addr.s_addr;
   std::memset(out->x_sin_zero, 0, sizeof(out->x_sin_zero));
+}
+
+// Only these three guest service ports and one game port are mapped.
+// Reject unknown destinations instead of falling back to IPv4 or arbitrary
+// localhost services. Port 0 is accepted only for local implicit binding.
+bool ServicePort(uint16_t port) {
+  return port == 18480 || port == 18485 || port == 13505;
+}
+
+bool LoopDestination(const XSOCKADDR_IN* guest, bool tcp, Destination* target) {
+  const auto& c = loop6::Settings();
+  if (!guest || guest->sin_family != XSocket::X_AF_INET) return false;
+  uint16_t port = guest->sin_port;
+  if (tcp) {
+    if (guest->sin_addr != loop6::Token(0) || !ServicePort(port)) return false;
+    target->Set(loop6::Endpoint(c.service(port)));
+  } else {
+    if (guest->sin_addr != c.peer() || port != loop6::kGame) return false;
+    target->Set(loop6::Endpoint(c.other_game()));
+  }
+  return true;
+}
+
+bool LoopName(uint64_t handle, bool tcp, bool peer, XSOCKADDR_IN* out) {
+  const auto& c = loop6::Settings();
+  sockaddr_in6 addr{};
+  auto* p = reinterpret_cast<sockaddr*>(&addr);
+  socklen_t len = sizeof(addr);
+  if ((peer ? getpeername(handle, p, &len) : getsockname(handle, p, &len)) != 0) return false;
+  auto port = ntohs(addr.sin6_port);
+  XSOCKADDR_IN guest{};
+  guest.sin_family = XSocket::X_AF_INET;
+  if (!peer && !port && IN6_IS_ADDR_UNSPECIFIED(&addr.sin6_addr)) {
+    if (out) *out = guest;
+    return true;
+  }
+  if (len != sizeof(addr) || !loop6::Matches(addr, port) ||
+      (!tcp && port != (peer ? c.other_game() : c.game())) ||
+      (tcp && peer && !ServicePort(port - c.service(0)))) {
+    loop6::Reject();
+    return false;
+  }
+  guest.sin_addr = !peer ? c.local() : (tcp ? loop6::Token(0) : c.peer());
+  guest.sin_port = tcp ? port - (peer ? c.service(0) : 0) : loop6::kGame;
+  if (out) *out = guest;
+  return true;
 }
 
 // Waits until the socket is readable. Returns >0 readable, 0 timeout, <0 error.
@@ -189,13 +255,13 @@ void ResetEvent(KernelState* kernel_state, uint32_t handle) {
   }
 }
 
-}  // namespace
-
-uint32_t XSocket::LastError() {
-#if REX_PLATFORM_WIN32
-  return static_cast<uint32_t>(WSAGetLastError());
-#else
-  switch (errno) {
+#if !REX_PLATFORM_WIN32
+uint32_t ToWsaError(int error) {
+  switch (error) {
+    case 0:
+      return 0;
+    case EMFILE:
+      return 10024;
     case EWOULDBLOCK:
       return 10035;  // WSAEWOULDBLOCK
     case EINPROGRESS:
@@ -231,6 +297,15 @@ uint32_t XSocket::LastError() {
     default:
       return 10022;
   }
+}
+#endif
+}  // namespace
+
+uint32_t XSocket::LastError() {
+#if REX_PLATFORM_WIN32
+  return static_cast<uint32_t>(WSAGetLastError());
+#else
+  return ToWsaError(errno);
 #endif
 }
 
@@ -260,7 +335,16 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
     vdp_ = true;
   }
 
-  native_handle_ = socket(af, type_, proto_);
+  if (loop6::Settings().enabled) {
+    if (af != X_AF_INET || !((type_ == X_SOCK_DGRAM && proto_ == X_IPPROTO_UDP) ||
+                            (type_ == X_SOCK_STREAM && proto_ == X_IPPROTO_TCP))) {
+      loop6::Reject();
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    native_handle_ = loop6::Open(type_, proto_);
+  } else {
+    native_handle_ = socket(af, type_, proto_);
+  }
   if (native_handle_ == uint64_t(-1)) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -296,6 +380,11 @@ X_STATUS XSocket::Close() {
 }
 
 X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen) {
+  // A guest may not turn off V6ONLY on the host socket.
+  if (loop6::Settings().enabled && level == IPPROTO_IPV6) {
+    loop6::Reject();
+    return X_STATUS_UNSUCCESSFUL;
+  }
   // Xbox-specific SOL_SOCKET options (encryption, VDP voice, etc.) have no
   // host equivalent. Accept them.
   if (level == 0xFFFF && optname >= 0x5801 && optname <= 0x5810) {
@@ -364,6 +453,14 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
 X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t* optlen) {
   uint8_t value[16] = {};
   socklen_t len = static_cast<socklen_t>(std::min<uint32_t>(*optlen, sizeof(value)));
+#if !REX_PLATFORM_WIN32
+  // A nonblocking WinSock connect is completed by select and SO_ERROR.
+  bool socket_error = level == 0xFFFF && optname == 0x1007;
+  if (socket_error) {
+    level = SOL_SOCKET;
+    optname = SO_ERROR;
+  }
+#endif
   int ret = getsockopt(native_handle_, level, optname, reinterpret_cast<char*>(value), &len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
@@ -371,6 +468,9 @@ X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
   if (len == 4) {
     uint32_t v;
     std::memcpy(&v, value, 4);
+#if !REX_PLATFORM_WIN32
+    if (socket_error) v = ToWsaError(static_cast<int>(v));
+#endif
     v = rex::byte_swap(v);
     std::memcpy(value, &v, 4);
   } else if (len == 2) {
@@ -385,19 +485,40 @@ X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
 }
 
 X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
-  // Guest passes a big-endian u_long.
-  uint32_t arg = rex::byte_swap(*reinterpret_cast<uint32_t*>(arg_ptr));
+  // Guest passes WinSock ioctl numbers and a big-endian u_long.
+#if !REX_PLATFORM_WIN32
+  if (cmd == 0x8004667e) cmd = FIONBIO;
+  if (cmd == 0x4004667f) cmd = FIONREAD;
+#endif
+  uint32_t arg;
+  std::memcpy(&arg, arg_ptr, sizeof(arg));
+  arg = rex::byte_swap(arg);
   int ret = rex::net::socket_ioctl(native_handle_, cmd, reinterpret_cast<uint8_t*>(&arg));
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  *reinterpret_cast<uint32_t*>(arg_ptr) = rex::byte_swap(arg);
+  arg = rex::byte_swap(arg);
+  std::memcpy(arg_ptr, &arg, sizeof(arg));
   return X_STATUS_SUCCESS;
 }
 
 X_STATUS XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
-  sockaddr_in addr = ToHost(name);
-  int ret = connect(native_handle_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+  Destination addr{};
+  if (loop6::Settings().enabled) {
+    if (name_len < int(sizeof(*name)) ||
+        !LoopDestination(name, proto_ == X_IPPROTO_TCP, &addr)) {
+      loop6::Reject();
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    if (!bound_) {
+      XSOCKADDR_IN local{};
+      local.sin_family = X_AF_INET;
+      if (Bind(&local, sizeof(local)) != X_STATUS_SUCCESS) return X_STATUS_UNSUCCESSFUL;
+    }
+  } else {
+    addr.Set(ToHost(name));
+  }
+  int ret = connect(native_handle_, addr.get(), addr.len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -405,6 +526,24 @@ X_STATUS XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
 }
 
 X_STATUS XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
+  const auto& config = loop6::Settings();
+  if (config.enabled) {
+    bool tcp = proto_ == X_IPPROTO_TCP;
+    if (!name || name_len < int(sizeof(*name)) || name->sin_family != X_AF_INET ||
+        (name->sin_addr && name->sin_addr != config.local()) ||
+        (name->sin_port && (tcp || name->sin_port != loop6::kGame))) {
+      loop6::Reject();
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    auto local = loop6::Endpoint(tcp ? 0 : config.game());
+    if (bind(native_handle_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0)
+      return X_STATUS_UNSUCCESSFUL;
+    XSOCKADDR_IN actual{};
+    if (!GetSockName(&actual)) return X_STATUS_UNSUCCESSFUL;
+    bound_ = true;
+    bound_port_ = actual.sin_port;
+    return X_STATUS_SUCCESS;
+  }
   sockaddr_in addr = ToHost(name);
   int ret = bind(native_handle_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
   if (ret < 0) {
@@ -425,6 +564,10 @@ X_STATUS XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
 }
 
 X_STATUS XSocket::Listen(int backlog) {
+  if (loop6::Settings().enabled) {
+    loop6::Reject();
+    return X_STATUS_UNSUCCESSFUL;
+  }
   int ret = listen(native_handle_, backlog);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
@@ -464,6 +607,7 @@ int XSocket::Shutdown(int how) {
 }
 
 bool XSocket::GetSockName(XSOCKADDR_IN* name) {
+  if (loop6::Settings().enabled) return LoopName(native_handle_, proto_ == X_IPPROTO_TCP, false, name);
   sockaddr_in addr = {};
   socklen_t len = sizeof(addr);
   if (getsockname(native_handle_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
@@ -474,6 +618,7 @@ bool XSocket::GetSockName(XSOCKADDR_IN* name) {
 }
 
 bool XSocket::GetPeerName(XSOCKADDR_IN* name) {
+  if (loop6::Settings().enabled) return LoopName(native_handle_, proto_ == X_IPPROTO_TCP, true, name);
   sockaddr_in addr = {};
   socklen_t len = sizeof(addr);
   if (getpeername(native_handle_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
@@ -524,12 +669,18 @@ void CountRecv(XSocket::Traffic& t, int ret, const sockaddr_in* from) {
 }  // namespace
 
 int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+  if (loop6::Settings().enabled && type_ == X_SOCK_DGRAM)
+    return RecvFrom(buf, buf_len, flags, nullptr, nullptr);
   int ret = recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
   CountRecv(traffic_, ret, nullptr);
   return ret;
 }
 
 int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+#ifdef MSG_NOSIGNAL
+  // Report errors through the guest socket API after a service disconnect.
+  if (loop6::Settings().enabled && proto_ == X_IPPROTO_TCP) flags |= MSG_NOSIGNAL;
+#endif
   int ret = send(native_handle_, reinterpret_cast<const char*>(buf), buf_len, flags);
   CountSend(traffic_, ret, nullptr);
   return ret;
@@ -538,9 +689,44 @@ int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
 int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, XSOCKADDR_IN* from,
                       uint32_t* from_len) {
   sockaddr_in addr = {};
-  socklen_t addr_len = sizeof(addr);
-  int ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
-                     reinterpret_cast<sockaddr*>(&addr), &addr_len);
+  const auto& config = loop6::Settings();
+  int ret;
+  if (config.enabled) {
+    if (proto_ == X_IPPROTO_TCP) {
+      // Datagram callers sometimes use recvfrom on a connected stream.
+      if (from && !GetPeerName(from)) return -1;
+      ret = Recv(buf, buf_len, flags);
+      if (ret >= 0 && from_len) *from_len = sizeof(XSOCKADDR_IN);
+      return ret;
+    }
+    sockaddr_in6 src{};
+    socklen_t len = sizeof(src);
+#if REX_PLATFORM_WIN32
+    // WinSock may reject recvfrom on a connected datagram socket. Its
+    // connection already fixes the source, so use recv for that case.
+    if (getpeername(native_handle_, reinterpret_cast<sockaddr*>(&src), &len) == 0) {
+      ret = recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
+    } else {
+      len = sizeof(src);
+      ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                     reinterpret_cast<sockaddr*>(&src), &len);
+    }
+#else
+    ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                   reinterpret_cast<sockaddr*>(&src), &len);
+#endif
+    if (ret >= 0) {
+      if (len != sizeof(src) || !loop6::Matches(src, config.other_game()))
+        ret = loop6::Reject();
+      addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = config.peer();
+      addr.sin_port = htons(loop6::kGame);
+    }
+  } else {
+    socklen_t addr_len = sizeof(addr);
+    ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                   reinterpret_cast<sockaddr*>(&addr), &addr_len);
+  }
   CountRecv(traffic_, ret, proto_ == X_IPPROTO_TCP ? nullptr : &addr);
   if (vdp_) DumpVdp("<", addr, buf, ret);
   if (ret >= 0) {
@@ -562,14 +748,25 @@ int XSocket::SendTo(const uint8_t* buf, uint32_t buf_len, uint32_t flags,
     return Send(buf, buf_len, flags);
   }
   sockaddr_in addr = ToHost(to);
+  Destination target{};
+  if (loop6::Settings().enabled) {
+    // TCP data uses the existing stream only. Never reinterpret a stream
+    // send as a datagram to an arbitrary address.
+    if (proto_ == X_IPPROTO_TCP || !bound_ || !LoopDestination(to, false, &target)) {
+      CountSend(traffic_, -1, nullptr);
+      return loop6::Reject();
+    }
+  } else {
+    target.Set(addr);
+  }
   if (vdp_) DumpVdp(">", addr, buf, int(buf_len));
   if (int delay = g_delayed_sender.Delay(); delay > 0) {
-    g_delayed_sender.Send(uint64_t(native_handle_), buf, buf_len, int(flags), addr, delay);
+    g_delayed_sender.Send(uint64_t(native_handle_), buf, buf_len, int(flags), target, delay);
     CountSend(traffic_, int(buf_len), &addr);
     return int(buf_len);
   }
   int ret = sendto(native_handle_, reinterpret_cast<const char*>(buf), buf_len, flags,
-                   reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+                   target.get(), target.len);
   CountSend(traffic_, ret, &addr);
   return ret;
 }
