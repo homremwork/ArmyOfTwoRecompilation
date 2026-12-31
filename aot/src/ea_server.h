@@ -18,7 +18,9 @@ namespace ao2::ea
   // port is taken (another server running). Without `listen` no ports of its
   // own: the OpenPortroid server, whose players all come through the tunnel
   // (and where the 40th Day's server has 18485 / 13505).
-  bool StartServer(bool log_to_console, bool listen = true);
+  // listen_ip (IPv4 in network order) restricts TCP and UDP discovery to
+  // a specific interface for a LAN host sharing its ports with the router.
+  bool StartServer(bool log_to_console, bool listen = true, uint32_t listen_ip = 0);
   void LogMessage(const std::string &text);
 
   // Whether this process's server listens (StartServer), and a connection

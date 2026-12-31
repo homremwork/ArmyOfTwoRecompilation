@@ -109,6 +109,11 @@ REXCVAR_DEFINE_STRING(ao2_openportroid_key, "", "Online",
 REXCVAR_DEFINE_BOOL(ao2_coop_server, false, "Online",
                     "LAN co-op host (ao2_net_mode steam / lan): run the EA lobby server (TCP 18480, 18485, 13505) "
                     "in this game. The partner connects with ao2_coop_host = this computer's IP (VPN/LAN/public).");
+#if defined(__linux__)
+REXCVAR_DEFINE_STRING(ao2_lan_listen_ip, "", "Online",
+                      "LAN host: IPv4 address of the server NIC. Leave net_bind_ip empty for the local router. "
+                      "Empty listens on all interfaces (may conflict with the router).");
+#endif
 REXCVAR_DEFINE_STRING(ao2_coop_host, "", "Online",
                       "LAN co-op partner (ao2_net_mode steam / lan): IP address of the player who runs "
                       "ao2_coop_server.");
@@ -1397,13 +1402,13 @@ namespace ao2::ea
     // ---------------------------------------------------------------------
 
     template <typename T>
-    bool Listen(uint16_t port)
+    bool Listen(uint16_t port, uint32_t listen_ip)
     {
       SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
       sockaddr_in addr = {};
       addr.sin_family = AF_INET;
       addr.sin_port = htons(port);
-      addr.sin_addr.s_addr = INADDR_ANY;
+      addr.sin_addr.s_addr = listen_ip;
 #ifndef _WIN32
       int reuse = 1; // restart while old connections are in TIME_WAIT
       if (s != INVALID_SOCKET)
@@ -1442,12 +1447,12 @@ namespace ao2::ea
 
     // LAN discovery: the launcher broadcasts a 16-byte query (magic "AO2D", version, type, nonce, all
     // big-endian uint32) to UDP kDiscoveryPort; a running host answers with type 2 and the same nonce.
-    void StartDiscoveryResponder()
+    void StartDiscoveryResponder(uint32_t listen_ip)
     {
       SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
       sockaddr_in addr = {};
       addr.sin_family = AF_INET;
-      addr.sin_addr.s_addr = htonl(INADDR_ANY);
+      addr.sin_addr.s_addr = listen_ip;
       addr.sin_port = htons(kDiscoveryPort);
       int reuse = 1;
       if (s != INVALID_SOCKET)
@@ -2044,7 +2049,7 @@ namespace ao2::ea
     return out;
   }
 
-  bool StartServer(bool log_to_console, bool listen)
+  bool StartServer(bool log_to_console, bool listen, uint32_t listen_ip)
   {
     g_log_console = log_to_console;
 #ifdef _WIN32
@@ -2060,12 +2065,12 @@ namespace ao2::ea
       Log("no TCP ports of its own: players come through the tunnel only");
       return true;
     }
-    bool ok = Listen<FeslConn>(kFeslPort);
-    ok = Listen<TheaterConn>(kTheaterPort) && ok;
-    ok = Listen<MessengerConn>(kMessengerPort) && ok;
+    bool ok = Listen<FeslConn>(kFeslPort, listen_ip);
+    ok = Listen<TheaterConn>(kTheaterPort, listen_ip) && ok;
+    ok = Listen<MessengerConn>(kMessengerPort, listen_ip) && ok;
     if (ok)
     {
-      StartDiscoveryResponder();
+      StartDiscoveryResponder(listen_ip);
     }
     g_own_server = ok;
     return ok;
@@ -2340,7 +2345,25 @@ namespace ao2::ea
     if (server)
     {
       Log("Army of Two co-op server");
-      if (StartServer(false))
+      uint32_t listen_ip = 0;
+#if defined(__linux__)
+      // Linux refuses a second listener on loopback if the public listener
+      // already owns INADDR_ANY. Preserve the local router and its per-login
+      // behavior by using a distinct host NIC when explicitly configured.
+      const auto address = REXCVAR_GET(ao2_lan_listen_ip);
+      if (NetMode() == "lan" && !address.empty())
+      {
+        listen_ip = ParseIp(address);
+        const auto bind = rex::cvar::GetFlagByName("net_bind_ip");
+        const auto router_ip = bind.empty() ? htonl(INADDR_LOOPBACK) : ParseIp(bind);
+        if (!listen_ip || listen_ip == INADDR_BROADCAST || listen_ip == router_ip)
+        {
+          Log("LAN host needs a valid ao2_lan_listen_ip distinct from the router's address");
+          return;
+        }
+      }
+#endif
+      if (StartServer(false, true, listen_ip))
       {
         home = {ao2::router::Kind::kOwn, 0};
       }

@@ -6,9 +6,26 @@
 #include "log_files.h"
 
 // clang-format off
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+constexpr int kSendFlags = 0;
+using AddressLength = int;
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SOCKET = int;
+using AddressLength = socklen_t;
+constexpr SOCKET INVALID_SOCKET = -1;
+constexpr int SD_BOTH = SHUT_RDWR;
+constexpr int kSendFlags = MSG_NOSIGNAL;
+inline int closesocket(SOCKET fd) { return close(fd); }
+inline int WSAGetLastError() { return errno; }
+#endif
 // clang-format on
 
 #include <atomic>
@@ -24,7 +41,9 @@
 #include <thread>
 #include <vector>
 
+#ifndef AO2_STANDALONE_SERVER
 #include <rex/cvar.h>
+#endif
 
 namespace ao2::lobby_visibility
 {
@@ -52,7 +71,11 @@ namespace ao2::router
       }
       std::time_t now = std::time(nullptr);
       std::tm local = {};
+#ifdef _WIN32
       localtime_s(&local, &now);
+#else
+      localtime_r(&now, &local);
+#endif
       std::fprintf(f, "[%02d:%02d:%02d] ", local.tm_hour, local.tm_min, local.tm_sec);
       va_list args;
       va_start(args, fmt);
@@ -60,6 +83,15 @@ namespace ao2::router
       va_end(args);
       std::fputc('\n', f);
       std::fflush(f);
+    }
+
+    std::string BindAddress()
+    {
+#ifdef AO2_STANDALONE_SERVER
+      return {};
+#else
+      return rex::cvar::GetFlagByName("net_bind_ip");
+#endif
     }
 
     std::string IpString(uint32_t ip)
@@ -214,7 +246,7 @@ namespace ao2::router
       size_t sent = 0;
       while (sent < size)
       {
-        int n = send(s, data + sent, int(size - sent), 0);
+        int n = send(s, data + sent, int(size - sent), kSendFlags);
         if (n <= 0)
         {
           return false;
@@ -371,7 +403,7 @@ namespace ao2::router
       }
       // From the address the game itself uses (two games on one PC, a VPN).
       in_addr bind_ip = {};
-      std::string bind_text = rex::cvar::GetFlagByName("net_bind_ip");
+      std::string bind_text = BindAddress();
       if (!bind_text.empty() && inet_pton(AF_INET, bind_text.c_str(), &bind_ip) == 1)
       {
         sockaddr_in from = {};
@@ -383,7 +415,11 @@ namespace ao2::router
           return INVALID_SOCKET;
         }
       }
+#ifdef _WIN32
       DWORD timeout = 10000;
+#else
+      timeval timeout{10, 0};
+#endif
       setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
       sockaddr_in to = {};
       to.sin_family = AF_INET;
@@ -394,7 +430,7 @@ namespace ao2::router
         closesocket(s);
         return INVALID_SOCKET;
       }
-      timeout = 0;
+      timeout = {};
       setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
       int nodelay = 1;
       setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&nodelay), sizeof(nodelay));
@@ -439,7 +475,7 @@ namespace ao2::router
     {
       auto &st = state();
       sockaddr_in peer = {};
-      int len = sizeof(peer);
+      AddressLength len = sizeof(peer);
       getpeername(c, reinterpret_cast<sockaddr *>(&peer), &len);
       uint32_t self = 0;
       {
@@ -493,7 +529,11 @@ namespace ao2::router
         ao2::ea::ServeLocal(port, c, true);
         break;
       case Kind::kTunnel:
+#ifdef AO2_STANDALONE_SERVER
+        closesocket(c); // the standalone LAN test has no HTTP tunnel
+#else
         ao2::ea::ForwardTunnel(port, c);
+#endif
         break;
       case Kind::kDirect:
         Carry(c, ip, port, port == kFeslPort ? login : nullptr);
@@ -517,6 +557,11 @@ namespace ao2::router
       addr.sin_family = AF_INET;
       addr.sin_port = htons(port);
       addr.sin_addr.s_addr = local;
+#ifndef _WIN32
+      int reuse = 1;
+      if (s != INVALID_SOCKET)
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+#endif
       if (s == INVALID_SOCKET || bind(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
           listen(s, 16) != 0)
       {
@@ -573,7 +618,11 @@ namespace ao2::router
         }
         std::string packet = buffer.substr(offset, length);
         offset += length;
+#ifdef AO2_STANDALONE_SERVER
+        constexpr int visibility = -1; // no game UI
+#else
         int visibility = ao2::lobby_visibility::PrivateOverride();
+#endif
         if (visibility >= 0 && (packet.compare(0, 4, "CGAM") == 0 || packet.compare(0, 4, "UGAM") == 0))
         {
           constexpr std::string_view key = "B-U-Private=";
@@ -629,7 +678,7 @@ namespace ao2::router
       st.local = local;
       st.home = home;
       in_addr bind_ip = {};
-      std::string bind_text = rex::cvar::GetFlagByName("net_bind_ip");
+      std::string bind_text = BindAddress();
       st.self = !bind_text.empty() && inet_pton(AF_INET, bind_text.c_str(), &bind_ip) == 1 ? bind_ip.s_addr
                                                                                            : htonl(INADDR_LOOPBACK);
     }
@@ -644,7 +693,9 @@ namespace ao2::router
       std::lock_guard lock(st.mutex);
       st.started = ok;
     }
+#ifndef AO2_STANDALONE_SERVER
     rex::cvar::SetFlagByName("net_title_server_ip", IpString(local));
+#endif
     Log("lobby router on %s (net_title_server_ip), home: %s%s", IpString(local).c_str(), Describe(home).c_str(),
         ok ? "" : " - NOT ALL PORTS: another game on this PC has this address?");
     return ok;
