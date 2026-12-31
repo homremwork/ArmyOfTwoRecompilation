@@ -88,3 +88,11 @@ tools/coop/local_tu2/
 
 # Worktrees Claude Code — только локально
 .claude/worktrees/
+
+# Private direct6 test state and admission records
+**/direct6-manifest.json
+**/diagnostics/run-*/
+**/identity.key
+**/key.pem
+**/self.pem
+**/peer.pem
