@@ -64,14 +64,22 @@ def main():
     package = root / version
     if args.state.is_relative_to(root) or args.keys.resolve().is_relative_to(root):
         parser.error("select an independent private state directory")
+    return launch(args, package, version)
+
+
+def launch(args, package, version, *, follow_host=False):
+    """Launch a selected Linux package or a verified, unpacked Windows pair."""
     args.state.mkdir(exist_ok=True, parents=True, mode=0o700)
     file = package / manifest.NAME
     doc = json.loads(file.read_text(encoding="utf-8"))
     options = flags(args, Path(doc["assets"]))
-    env = dict(os.environ, AO2_RUN_ID=args.run, AO2_LEVEL=args.level)
+    env = dict(os.environ, AO2_RUN_ID=args.run, AO2_LEVEL=args.level, AO2_TRIAL_PROFILE=args.profile)
     helper = [sys.executable, "-B", HERE / "peer.py", args.role, "--keys", args.keys.resolve(),
               "--local", args.local, "--peer", args.peer, "--port", str(args.port),
               "--peer-port", str(args.peer_port or args.port), "--manifest", file]
+    if follow_host:
+        helper.append("--follow-host")
+        print("Checking game files and waiting for the Linux host...", flush=True)
     # peer.py verifies the binary and input digests before printing READY.
     def show_events(stream):
         for line in stream:
@@ -80,6 +88,13 @@ def main():
     with sp.Popen(helper, cwd=args.state, env=env, text=True, stdout=sp.PIPE) as peer:
         events = None
         try:
+            if follow_host:
+                trial = peer.stdout.readline().split()
+                if (len(trial) != 3 or trial[0] != "TRIAL" or
+                        not all(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", v) for v in trial[1:])):
+                    raise RuntimeError("Could not confirm the host. Check the message above, then retry.")
+                env.update(AO2_RUN_ID=trial[1], AO2_LEVEL=trial[2])
+                print("Joining trial", trial[1], "level", trial[2], flush=True)
             if peer.stdout.readline().strip() != "READY for local " + args.role:
                 raise RuntimeError("local helper failed. Check manifest, credentials and ports")
             events = threading.Thread(target=show_events, args=(peer.stdout,))

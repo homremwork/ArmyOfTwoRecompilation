@@ -10,12 +10,20 @@ from unittest.mock import patch
 import credentials
 from datagrams import Fragments, encode, MAX_PART, MAX_SIZE, valid
 import manifest
-from peer import compare, endpoint
+from peer import compare, endpoint, trial_labels
 from play import flags
 from test_package_windows import WindowsTransfer  # also discovered by this CTest entry point
 
 
 class Protocol(unittest.TestCase):
+    def test_pinned_trial_handoff(self):
+        data = dict(pair="same", profile="trace", run="try-02", level="mission_3")
+        self.assertEqual(trial_labels(data, "same", "trace"), ("try-02", "mission_3"))
+        for key, value in [("pair", "older"), ("profile", "play"), ("run", ""),
+                           ("run", "a" * 65), ("level", "a\nb"), ("level", "../path"), ("level", 3)]:
+            with self.assertRaises(ValueError):
+                trial_labels(dict(data, **{key: value}), "same", "trace")
+
     def test_identity_and_agreement(self):
         host = dict(protocol=1, role="host", nonce="01"*16, xuid=21,
                     name="left", trial="run1", pair="same-revision", settings="play", math="same-bits")

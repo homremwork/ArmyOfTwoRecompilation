@@ -1,6 +1,7 @@
 """Two independent peer helpers + two C++ hosts + optional live SDK pair."""
 import argparse
 from contextlib import ExitStack
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -14,9 +15,9 @@ HERE = Path(__file__).resolve().parent
 ROLES = ("host", "partner")
 
 
-def run(exe, partner, sdk, repeat, reject, ea, profile):
-    def spawn(*args):
-        process = sp.Popen(args, stdin=sp.PIPE, stdout=sp.PIPE, text=True, cwd=work)
+def run(exe, partner, sdk, repeat, reject, ea, profile, follow_host=False):
+    def spawn(*args, env=None):
+        process = sp.Popen(args, stdin=sp.PIPE, stdout=sp.PIPE, text=True, cwd=work, env=env)
 
         def stop():
             if process.poll() is None:
@@ -35,9 +36,15 @@ def run(exe, partner, sdk, repeat, reject, ea, profile):
         for i, role in enumerate(ROLES):
             path = work / role
             shutil.copyfile(work / ROLES[1-i] / "self.pem", path / "peer.pem")
+            automatic = follow_host and i == 1
+            env = dict(os.environ, AO2_TRIAL_PROFILE=profile,
+                       AO2_RUN_ID="" if automatic else "r01-07", AO2_LEVEL="" if automatic else "test")
             helper = spawn(sys.executable, "-B", HERE / "peer.py", role, "--keys", path, "--fixture",
                            "--local", "::1", "--peer", "::1", "--port", str(39470+i),
-                           "--peer-port", str(39471-i), "--timeout", "15")
+                           "--peer-port", str(39471-i), "--timeout", "15",
+                           *(["--follow-host"] if automatic else []), env=env)
+            if automatic and helper.stdout.readline().strip() != "TRIAL r01-07 test":
+                raise RuntimeError("pinned host trial handoff failed")
             if not helper.stdout.readline().startswith("READY "):
                 raise RuntimeError("helper did not start")
             helpers.append(helper)
@@ -107,6 +114,7 @@ if __name__ == "__main__":
     ap.add_argument("--ea", action="store_true", help="use SDK TCP route for the EA join")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--reject", action="store_true")
+    ap.add_argument("--follow-host", action="store_true")
     ap.add_argument("--profile", choices=["play", "trace"], default="play")
     args = ap.parse_args()
     if args.repeat < 1 or (args.ea and not args.sdk) or (args.reject and args.profile != "play"):
@@ -114,4 +122,4 @@ if __name__ == "__main__":
     if hasattr(signal, "alarm"):
         signal.alarm(35 + args.repeat * 55)
     run(args.fixture.resolve(), (args.partner_fixture or args.fixture).resolve(),
-        args.sdk and args.sdk.resolve(), args.repeat, args.reject, args.ea, args.profile)
+        args.sdk and args.sdk.resolve(), args.repeat, args.reject, args.ea, args.profile, args.follow_host)

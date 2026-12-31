@@ -16,6 +16,19 @@ from datagrams import BRIDGE, Local, Secure
 
 SERVICES = (18480, 18485, 13505)
 LOOP = "::1"
+TRIAL_LANE = 4
+
+
+def trial_labels(doc, pair, profile):
+    """Only import two bounded diagnostic labels from the pinned host."""
+    if not isinstance(doc, dict) or doc.get("pair") != pair:
+        raise ValueError("the host has a different build or game files")
+    if profile not in ("play", "trace") or doc.get("profile") != profile:
+        raise ValueError("both players must choose the same PLAY or TRACE mode")
+    fields = (doc.get("run"), doc.get("level"))
+    if not all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", s) for s in fields):
+        raise ValueError("invalid run or level from host")
+    return fields
 
 
 def endpoint(text):
@@ -45,7 +58,9 @@ def bound(ip, port, kind=socket.SOCK_STREAM):
 async def connect(ip, peer, port, context=None):
     sock = bound(ip, 0)
     try:
-        await asyncio.get_running_loop().sock_connect(sock, (peer, port))
+        # Windows Proactor passes the address to ConnectEx. CPython's
+        # _overlapped selects AF_INET6 by tuple length, even on a v6 socket.
+        await asyncio.get_running_loop().sock_connect(sock, (peer, port, 0, 0))
         if context:
             return await asyncio.open_connection(sock=sock, ssl=context, server_hostname="",
                                                  ssl_handshake_timeout=6)
@@ -144,6 +159,14 @@ class Pair:
             if self.busy > 16 or not self.pinned(writer):
                 return
             lane = (await asyncio.wait_for(reader.readexactly(1), 5))[0]
+            if lane == TRIAL_LANE and not self.control.done():
+                # This lane is only reached after mutual TLS and exact pin/IP
+                # checks. It cannot open a service or admit the game.
+                offer = dict(pair=self.pair, profile=os.getenv("AO2_TRIAL_PROFILE"),
+                             run=os.getenv("AO2_RUN_ID"), level=os.getenv("AO2_LEVEL"))
+                writer.write(json.dumps(offer).encode() + b"\n")
+                await writer.drain()
+                return
             if lane == 0 and not self.control.done():
                 self.control.set_result((reader, writer))
                 writer = None
@@ -187,6 +210,25 @@ class Pair:
             raise ValueError("unexpected peer certificate")
         return pair
 
+    async def follow_host(self):
+        while True:
+            try:
+                reader, writer = await self.connect_remote()
+                break
+            except ConnectionRefusedError:
+                await asyncio.sleep(.5)
+        try:
+            writer.write(bytes([TRIAL_LANE]))
+            await writer.drain()
+            raw = await asyncio.wait_for(reader.readuntil(b"\n"), 5)
+            if len(raw) > 512:
+                raise ValueError("invalid host offer")
+            run, level = trial_labels(json.loads(raw), self.pair, os.getenv("AO2_TRIAL_PROFILE"))
+            os.environ.update(AO2_RUN_ID=run, AO2_LEVEL=level)
+            print("TRIAL", run, level, flush=True)
+        finally:
+            writer.close()
+
     async def run(self, stack):
         args = self.args
         loop = asyncio.get_running_loop()
@@ -203,6 +245,9 @@ class Pair:
             stack.callback(transport.close)
             return transport
 
+        if args.follow_host:
+            async with asyncio.timeout(args.timeout):
+                await self.follow_host()
         await listen(LOOP, 36300 + self.side, self.local)
         if not self.side:
             await listen(args.local, args.port, self.incoming, ssl=self.ctx, ssl_handshake_timeout=5)
@@ -295,10 +340,13 @@ def main():
     parser.add_argument("--peer-port", type=int)
     parser.add_argument("--keys", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=110)
+    parser.add_argument("--follow-host", action="store_true", help="get trial labels over pinned TLS")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixture", action="store_true", help="synthetic loopback only")
     mode.add_argument("--manifest", type=Path)
     args = parser.parse_args()
+    if args.follow_host and args.role != "partner":
+        parser.error("--follow-host requires partner mode")
     if args.peer_port is None:
         args.peer_port = args.port
     if (not 1 <= args.timeout <= 120 or not 1024 <= min(args.port, args.peer_port) or
