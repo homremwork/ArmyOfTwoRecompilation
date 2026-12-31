@@ -15,7 +15,15 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <ctime>
+#include <execinfo.h>
+#include <dlfcn.h>
+#endif
+#include "coop_diagnostics.h"
+#include "host_time.h"
 
 #include "coop.h"
 #include "coop_link.h"
@@ -48,14 +56,24 @@ namespace
       return;
     }
     std::lock_guard lock(g_log_mutex);
+    if (ao2::diagnostics::Managed())
+    {
+      if (!ao2::diagnostics::Tracing()) return;
+      char line[2048]{};
+      va_list args;
+      va_start(args, fmt);
+      std::vsnprintf(line, sizeof(line), fmt, args);
+      va_end(args);
+      ao2::diagnostics::Event(line);
+      return;
+    }
     static FILE *f = ao2::OpenLogFile("coop_debug.log");
     if (!f)
     {
       return;
     }
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    std::fprintf(f, "[%02u:%02u:%02u.%03u] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    auto t = ao2::host::LogTime();
+    std::fprintf(f, "[%02u:%02u:%02u.%03u] ", t.hour, t.minute, t.second, t.millisecond);
     va_list args;
     va_start(args, fmt);
     std::vfprintf(f, fmt, args);
@@ -71,11 +89,18 @@ namespace
       return;
     }
     void *frames[32];
-    USHORT n = RtlCaptureStackBackTrace(1, 32, frames, nullptr);
+#ifdef _WIN32
+    unsigned n = RtlCaptureStackBackTrace(1, 32, frames, nullptr);
     auto exe = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+#else
+    unsigned n = unsigned(backtrace(frames, 32));
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<void *>(&LogStack), &info)) return;
+    auto exe = reinterpret_cast<uintptr_t>(info.dli_fbase);
+#endif
     char line[32 * 12] = {};
     size_t used = 0;
-    for (USHORT i = 0; i < n && used + 12 < sizeof(line); i++)
+    for (unsigned i = 0; i < n && used + 12 < sizeof(line); i++)
     {
       auto a = reinterpret_cast<uintptr_t>(frames[i]);
       if (a > exe && a - exe < 0x10000000)
@@ -242,6 +267,7 @@ extern "C" REX_FUNC(sub_82217140)
 
 namespace
 {
+#ifdef _WIN32
   // Hardware write breakpoint on a guest dword: logs who stores a nonzero
   // value there (code address and stack, exe offsets).
   uint8_t *g_watch_host = nullptr;
@@ -294,6 +320,7 @@ namespace
       Log("watch: hardware breakpoint set on %p for thread %lu", host, thread_id);
     }).detach();
   }
+#endif
 } // namespace
 
 // AO2 co-op frame sync tick (r3 = sync object): frame number at +92, partner
@@ -318,14 +345,7 @@ void CoopDebugPrintf(const char *fmt, ...)
 
 double CoopDebugNowMs()
 {
-  static const double ms_per_tick = [] {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    return 1000.0 / double(f.QuadPart);
-  }();
-  LARGE_INTEGER t;
-  QueryPerformanceCounter(&t);
-  return double(t.QuadPart) * ms_per_tick;
+  return ao2::host::NowMs();
 }
 
 // Once a second: frame rate and how much of the frame the lockstep tick
@@ -374,6 +394,11 @@ static void LogFrameStats(uint32_t self, uint8_t *base, double tick_ms)
 
 void CoopDebugSyncTick(uint32_t self, uint8_t *base, double tick_ms)
 {
+  if (self && ao2::diagnostics::Recording() && ao2::coop::OnlineLockstep(base))
+  {
+    auto p = base + self + 308;
+    ao2::diagnostics::SyncTick(tick_ms, uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]);
+  }
   if (!REXCVAR_GET(ao2_coop_debug) || !self)
   {
     return;
@@ -389,10 +414,12 @@ void CoopDebugSyncTick(uint32_t self, uint8_t *base, double tick_ms)
   };
   static uint32_t last_flag = 0, ticks = 0;
   uint32_t flag = u32(52), bad = u32(308);
-  if (u32(16) == 1)
+#ifdef _WIN32
+  if (u32(16) == 1 && !ao2::diagnostics::Managed())
   {
     WatchGuestDword(base + self + 52, GetCurrentThreadId());
   }
+#endif
   ticks++;
   if (flag != last_flag || (flag && bad % 60 == 1) || ticks % 300 == 0)
   {

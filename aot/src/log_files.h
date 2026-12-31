@@ -159,6 +159,9 @@ namespace ao2
 #ifdef AO2_STANDALONE_SERVER
     return std::fopen(LogPath(path).c_str(), mode);
 #else
+    // Controlled profiles own their bounded sinks. Legacy FILE* writers
+    // would otherwise bypass the byte budget (including the net logs).
+    if (!REXCVAR_QUERY(std::string, ao2_profile).empty()) return nullptr;
     return REXCVAR_QUERY(bool, log_to_files) ? std::fopen(LogPath(path).c_str(), mode) : nullptr;
 #endif
   }
@@ -170,7 +173,7 @@ namespace ao2
   inline void WriteLogsReadme()
   {
 #ifndef AO2_STANDALONE_SERVER
-    if (!REXCVAR_QUERY(bool, log_to_files))
+    if (!REXCVAR_QUERY(bool, log_to_files) || !REXCVAR_QUERY(std::string, ao2_profile).empty())
     {
       return;
     }

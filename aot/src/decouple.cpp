@@ -52,6 +52,7 @@
 #include <rex/ppc.h>
 
 #include "coop.h"
+#include "coop_diagnostics.h"
 #include "coop_link.h"
 #include "frame_spikes.h"
 #include "log_files.h"
@@ -291,6 +292,7 @@ namespace
     double ms = NowMs() - start;
     g_stats.draws++;
     g_stats.draw_sum += ms;
+    ao2::diagnostics::EngineTime(ms, true);
     g_stats.draw_max = std::max(g_stats.draw_max, ms);
   }
 } // namespace
@@ -437,6 +439,7 @@ extern "C" REX_FUNC(sub_82777738)
     double ms = NowMs() - start;
     ao2::tickprof::End(ms);
     g_stats.tick_sum += ms;
+    ao2::diagnostics::EngineTime(ms, false);
     g_stats.tick_max = std::max(g_stats.tick_max, ms);
     return;
   }

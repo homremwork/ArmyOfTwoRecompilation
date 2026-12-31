@@ -37,6 +37,8 @@
 
 
 #include "coop.h"
+#include "coop_diagnostics.h"
+#include "coop_link.h"
 #include "decouple.h"
 #include "ue3_reflect.h"
 #include "log_files.h"
@@ -47,6 +49,9 @@ REXCVAR_DEFINE_INT32(ao2_coop_sync_dump, 0, "Debug",
 REXCVAR_DEFINE_BOOL(ao2_coop_sync_trace, false, "Debug",
                     "Log the lockstep checksums, rand() callers and players of every frame to logs/debug/sync_trace.log "
                     "(compare two machines with tools/sync_diff.py)");
+
+int32_t CoopWaitsPerSecond();
+int32_t CoopLeadFrames(int32_t latency_ms);
 
 namespace
 {
@@ -75,7 +80,8 @@ namespace
   // Nothing to collect for when the log cannot be written (log_to_files off).
   bool On()
   {
-    return REXCVAR_GET(ao2_coop_sync_trace) && Log();
+    if (!REXCVAR_GET(ao2_coop_sync_trace)) return false;
+    return ao2::diagnostics::Managed() ? ao2::diagnostics::Tracing() : Log() != nullptr;
   }
 
   bool Plausible(uint32_t p)
@@ -702,6 +708,7 @@ extern "C" REX_FUNC(sub_8240DAD8)
 
 namespace
 {
+  uint32_t g_input_count = 0;
   std::string g_inputs; // " <controller id>:<key>=<value>,... " of the records replayed since the last F line
 }
 
@@ -709,6 +716,10 @@ namespace ao2::coop
 {
   void TraceRecord(const uint8_t *base, uint32_t record, uint32_t controller_id)
   {
+    // Online replay has already resolved this record's controller (+592).
+    // PLAY counts entries without copying keys or walking the object graph.
+    if (ao2::diagnostics::Recording() && record)
+      g_input_count += std::min<uint32_t>(LoadU32(base, record + 312), 16);
     if (!On() || !Plausible(record) || !Readable(base, record, 320))
     {
       return;
@@ -732,21 +743,45 @@ extern "C" REX_FUNC(__imp__sub_82A2D708);
 extern "C" REX_FUNC(sub_82A2D708)
 {
   uint32_t sync = ctx.r3.u32, frame = ctx.r4.u32;
-  if (sync && sync == LoadU32(base, kFrameSync))
+  if (!ao2::diagnostics::Managed() && sync && sync == LoadU32(base, kFrameSync))
   {
     ao2::coop::StateHashFrame(base, frame);
   }
-  if (On() && sync && sync == LoadU32(base, kFrameSync) && frame != g_last_frame && ao2::coop::OnlineLockstep(base))
+  const bool trace = On();
+  const bool record = ao2::diagnostics::Recording();
+  if ((trace || record) && sync && sync == LoadU32(base, kFrameSync) &&
+      frame != g_last_frame && ao2::coop::OnlineLockstep(base))
   {
     g_last_frame = frame;
     t_game_thread = true;
     uint32_t tls = ctx.r13.u32 ? LoadU32(base, ctx.r13.u32) : 0;
     g_thread_rand_state = tls ? tls + 4 : 0;
-    if (FILE *f = Log())
+    if (record)
     {
+      ao2::diagnostics::Sample(frame, uint16_t(LoadU16(base, sync + 44)), uint16_t(LoadU16(base, sync + 46)),
+          LoadU32(base, sync + 308), LoadU32(base, kRandState),
+          g_thread_rand_state ? LoadU32(base, g_thread_rand_state) : 0, LoadU32(base, kSRandSeed),
+          g_input_count, trace ? g_frame.calls : UINT32_MAX, CoopLeadFrames(int32_t(LoadU32(base, sync + 260))),
+          CoopWaitsPerSecond(), ao2::coop::link::PartnerWaits(), ao2::coop::link::PingMs(),
+          ao2::coop::link::SessionId());
+      g_input_count = 0;
+    }
+    if (trace)
+    {
+      // Assemble each record before applying the TRACE budget. Never rotate
+      // between an F line and the corresponding R/I/S/P/V[/K/L] lines.
+      std::string block;
+      auto emit = [&](const char* format, auto... args) {
+        const int length = std::snprintf(nullptr, 0, format, args...);
+        if (length < 0) return;
+        auto at = block.size();
+        block.resize(at + size_t(length) + 1);
+        std::snprintf(block.data() + at, size_t(length) + 1, format, args...);
+        block.pop_back();
+      };
       std::string players;
       AppendPlayers(ctx, base, players);
-      std::fprintf(f, "F %u cs %04X %04X rand %08X/%08X calls %u draw %u |%s\n", frame, LoadU16(base, sync + 44),
+      emit("F %u cs %04X %04X rand %08X/%08X calls %u draw %u |%s\n", frame, LoadU16(base, sync + 44),
                    LoadU16(base, sync + 46), LoadU32(base, kRandState),
                    g_thread_rand_state ? LoadU32(base, g_thread_rand_state) : 0, g_frame.calls, g_frame.draw_calls,
                    players.c_str());
@@ -755,8 +790,8 @@ extern "C" REX_FUNC(sub_82A2D708)
       {
         sites += " " + site + "=" + std::to_string(count);
       }
-      std::fprintf(f, "R %u%s\n", frame, sites.c_str());
-      std::fprintf(f, "I %u%s\n", frame, g_inputs.c_str());
+      emit("R %u%s\n", frame, sites.c_str());
+      emit("I %u%s\n", frame, g_inputs.c_str());
       g_inputs.clear();
       // The second generator (appSRand, seed at kSRandSeed): not part of the
       // checksum. "S <frame> seed <state> caller=count ..." (game thread).
@@ -765,35 +800,38 @@ extern "C" REX_FUNC(sub_82A2D708)
       {
         srand_sites += " " + site + "=" + std::to_string(count);
       }
-      std::fprintf(f, "S %u seed %08X%s\n", frame, LoadU32(base, kSRandSeed), srand_sites.c_str());
+      emit("S %u seed %08X%s\n", frame, LoadU32(base, kSRandSeed), srand_sites.c_str());
       std::string pawns;
       AppendPawns(base, g_any_pawn, pawns);
-      std::fprintf(f, "P %u%s\n", frame, pawns.c_str());
+      emit("P %u%s\n", frame, pawns.c_str());
       std::string seen;
       AppendVisibility(base, g_any_pawn, seen);
-      std::fprintf(f, "V %u%s\n", frame, seen.c_str());
+      emit("V %u%s\n", frame, seen.c_str());
       std::string floating;
       AppendFloating(base, g_any_pawn, frame, floating);
       if (!floating.empty())
       {
-        std::fprintf(f, "K %u%s\n", frame, floating.c_str());
+        emit("K %u%s\n", frame, floating.c_str());
       }
       std::string streaming;
       AppendStreaming(base, streaming);
       if (!streaming.empty())
       {
-        std::fprintf(f, "L %u%s\n", frame, streaming.c_str());
+        emit("L %u%s\n", frame, streaming.c_str());
       }
-      if (int32_t every = REXCVAR_GET(ao2_coop_sync_dump); every > 0 && frame % uint32_t(every) == 0)
+      if (ao2::diagnostics::Managed())
       {
-        DumpPawns(base, frame, g_any_pawn);
+        ao2::diagnostics::Trace(block);
       }
-      if (frame % 60 == 0)
+      else if (FILE* f = Log())
       {
-        std::fflush(f);
+        std::fwrite(block.data(), 1, block.size(), f);
+        if (int32_t every = REXCVAR_GET(ao2_coop_sync_dump); every > 0 && frame % uint32_t(every) == 0)
+          DumpPawns(base, frame, g_any_pawn);
+        if (frame % 60 == 0) std::fflush(f);
       }
+      g_frame = FrameData{};
     }
-    g_frame = FrameData{};
   }
   __imp__sub_82A2D708(ctx, base);
 }

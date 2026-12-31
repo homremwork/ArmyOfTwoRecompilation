@@ -24,6 +24,7 @@
 #include "coop_net_status.h"
 
 #include "coop.h"
+#include "coop_diagnostics.h"
 #include "coop_invite.h"
 #include "coop_link.h"
 #include "log_files.h"
@@ -80,6 +81,14 @@ namespace
   template <typename... Args>
   void Logf(const char *format, Args... args)
   {
+    if (ao2::diagnostics::Managed())
+    {
+      if (!ao2::diagnostics::Tracing()) return;
+      char line[512]{};
+      std::snprintf(line, sizeof(line), format, args...);
+      ao2::diagnostics::Event(line);
+      return;
+    }
     if (FILE *f = Log())
     {
       std::fprintf(f, format, args...);
@@ -138,6 +147,7 @@ namespace
       }
       if (!now_session && session && now_id == session_id)
       {
+        if (lockstep_seen != clock::time_point{}) ao2::diagnostics::Disconnect();
         // How things stood when it ended.
         lockstep_at_end = lockstep_seen != clock::time_point{} && now - lockstep_seen < std::chrono::seconds(5);
         silent_at_end = ao2::coop::link::PartnerSilentMs();

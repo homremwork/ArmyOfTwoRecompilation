@@ -40,6 +40,8 @@
 #include <rex/ppc.h>
 
 #include "coop_link.h"
+#include "coop_diagnostics.h"
+#include "coop_wait_window.h"
 #include "decouple.h"
 #include "log_files.h"
 
@@ -87,6 +89,8 @@ namespace
     int32_t partner = 0;
   };
   Auto g_auto;
+  ao2::diagnostics::WaitWindow g_guest_waits;
+  std::atomic<int32_t> g_guest_lead{-1};
   std::atomic<int32_t> g_extra_ms{0};    // in force (both machines' larger wish)
   std::atomic<int32_t> g_waits_shown{0}; // waits in the last full second
 
@@ -230,6 +234,8 @@ namespace
 // Lead in frames for a measured latency (also logged by coop_debug.cpp).
 int32_t CoopLeadFrames(int32_t latency_ms)
 {
+  if (ao2::diagnostics::Managed() && REXCVAR_GET(ao2_coop_input_margin_ms) == kGameMarginMs)
+    return g_guest_lead.load(std::memory_order_relaxed);
   double frame_ms = TargetFrameMs();
   double ms = std::max(latency_ms, 0) + REXCVAR_GET(ao2_coop_input_margin_ms) +
               g_extra_ms.load(std::memory_order_relaxed) + kJitterMs;
@@ -254,6 +260,21 @@ extern "C" REX_FUNC(sub_82A13B48)
   if (!sync || !out || REXCVAR_GET(ao2_coop_input_margin_ms) == kGameMarginMs)
   {
     __imp__sub_82A13B48(ctx, base);
+    // Observe the 50-ms guest decision in managed trials. Keep the return
+    // register, requested frame and original delay rule completely untouched.
+    if (sync && out && ao2::diagnostics::Managed() && LoadS32(base, sync + 16) == 1)
+    {
+      const auto frame = LoadS32(base, sync + 92);
+      const auto requested = LoadS32(base, out);
+      const int64_t delta = int64_t(frame) - requested;
+      g_guest_lead.store(delta >= 0 && delta < 65535 ? int32_t(delta) : -1, std::memory_order_relaxed);
+      if (auto waits = g_guest_waits.Observe(ao2::coop::link::SessionId(), uint32_t(frame),
+                                             ctx.r3.u32 != 0, clock::now()))
+      {
+        g_waits_shown.store(*waits, std::memory_order_relaxed);
+        ao2::coop::link::SetLocalWaits(*waits);
+      }
+    }
     return;
   }
   PPCContext saved = ctx;
