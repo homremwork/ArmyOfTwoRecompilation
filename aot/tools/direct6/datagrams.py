@@ -4,8 +4,9 @@ import struct
 import time
 from collections import OrderedDict
 
-from OpenSSL import SSL
+from OpenSSL import SSL, crypto
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 # XAM discovery requests, discovery replies, VDP, AO2L. These are local
 # endpoints only. No packet can specify an IP address or arbitrary port.
@@ -108,10 +109,12 @@ class Secure(asyncio.DatagramProtocol):
         ctx = SSL.Context(SSL.DTLS_CLIENT_METHOD if side else SSL.DTLS_SERVER_METHOD)
         ctx.set_min_proto_version(0xFEFD)  # DTLS 1.2
         ctx.set_options(SSL.OP_NO_QUERY_MTU)
-        ctx.use_certificate_file(str(credentials / "self.pem"))
-        ctx.use_privatekey_file(str(credentials / "key.pem"))
+        # Open Unicode profile paths through pathlib. Only parsed credentials
+        # reach pyOpenSSL, and the trust store and pin use the same peer bytes.
+        ctx.use_certificate(x509.load_pem_x509_certificate((credentials / "self.pem").read_bytes()))
+        ctx.use_privatekey(load_pem_private_key((credentials / "key.pem").read_bytes(), password=None))
         ctx.check_privatekey()
-        ctx.load_verify_locations(str(credentials / "peer.pem"))
+        ctx.get_cert_store().add_cert(crypto.X509.from_cryptography(peer))
         ctx.set_verify(SSL.VERIFY_PEER | SSL.VERIFY_FAIL_IF_NO_PEER_CERT,
                        lambda conn, cert, err, depth, ok: bool(ok and depth == 0 and
                                                                cert.to_cryptography() == peer))
