@@ -40,7 +40,7 @@ def inventory(folder, generated=False):
         if not path.is_file():
             continue
         name = path.relative_to(folder).as_posix()
-        if generated and path.suffix not in (".h", ".cpp", ".inc", ".hpp"):
+        if generated and path.suffix not in (".h", ".cpp", ".inc", ".hpp", ".cmake", ".inl"):
             continue
         if not generated and name in ("README.md", "icon.png"):
             continue

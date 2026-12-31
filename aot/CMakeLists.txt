@@ -206,6 +206,14 @@ if(MINGW AND CMAKE_CROSSCOMPILING)
     set_target_properties(rexruntime PROPERTIES PREFIX "")
     target_link_options(rexruntime PRIVATE -Wl,--export-all-symbols
         "-Wl,--pdb=$<TARGET_FILE_DIR:rexruntime>/rexruntime.pdb")
+
+    # The GNU driver drops -fasync-exceptions. Passing it to the frontend
+    # keeps a direct load inside the SEH region. Use only on affected TUs
+    # because unrelated C++ EH code can crash LLVM's SimplifyCFG pass.
+    function(ao2_use_async_seh source)
+        set_source_files_properties("${source}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_OPTIONS -Xclang -fasync-exceptions)
+    endfunction()
 endif()
 if(AO2_LINUX_VULKAN)
     # 1406e1b sets SSE4.1 on executables only. Its core byte swaps, GPU
@@ -298,6 +306,18 @@ if(TARGET armyoftworecomp_recomp)
     if(MINGW AND CMAKE_CROSSCOMPILING)
         # Keep calls visible to the Windows deterministic log2f import hook.
         target_compile_options(armyoftworecomp_recomp PRIVATE -fno-builtin-log2f)
+        file(STRINGS "${CMAKE_BINARY_DIR}/async-seh.txt" _ao2_seh_units)
+        foreach(unit IN LISTS _ao2_seh_units)
+            set(source "${AO2_CODEGEN_DIR}/${unit}")
+            if(NOT source IN_LIST REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
+                message(FATAL_ERROR "Unexpected SEH source ${source}")
+            endif()
+            ao2_use_async_seh("${source}")
+            # Include the two headers textually under matching EH settings.
+            set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_OPTIONS
+                -include "${AO2_CODEGEN_DIR}/armyoftworecomp_pch.h"
+                -include "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp_memory.h")
+        endforeach()
     endif()
 endif()
 
@@ -372,6 +392,11 @@ if(WIN32)
             tools/diagnostics/sdk_probe.cpp src/coop_diagnostics.cpp)
         target_include_directories(ao2_profile_probe PRIVATE src)
         target_link_libraries(ao2_profile_probe PRIVATE rex::runtime)
+        # Exercise the real SDK's SEH scope around a direct memory access.
+        # Keep Clang's experimental frontend flag out of general C++ code.
+        add_executable(ao2_sdk_seh_probe EXCLUDE_FROM_ALL tools/diagnostics/windows_seh.cpp)
+        ao2_use_async_seh(tools/diagnostics/windows_seh.cpp)
+        target_link_libraries(ao2_sdk_seh_probe PRIVATE rex::runtime)
     endif()
     add_executable(xenos_hlsl_test
         tools/xenos_hlsl_test.cpp

@@ -55,16 +55,20 @@ def verify_tree(root, expected, allowed=()):
             verify_tree(root / name, meta.split()[2])
 
 
-def check_sdk(root, prepare):
+def check_sdk(root, prepare, mingw=False):
     files = {p.relative_to(OVERLAY).as_posix(): p for p in OVERLAY.rglob("*") if p.is_file()}
     tracked = set(git(OVERLAY, "ls-files", "-z", "--", ".").split("\0")) - {""}
     require(set(files) == tracked and "src/codegen/builders/context.cpp" in files
             and "src/loop6.h" in files and not git(OVERLAY, "diff", "--name-only", "HEAD", "--", "."),
             "Use the complete committed SDK overlay without additional files")
-    verify_tree(root, PIN, () if prepare else files)
-    for name, src in files.items():
+    extra = {}
+    if mingw:
+        from windows_cross import patched_files
+        extra = patched_files(root, files)
+    verify_tree(root, PIN, () if prepare else set(files) | set(extra))
+    for name in set(files) | set(extra):
         dest = root / name
-        require(not src.is_symlink() and dest.resolve() == dest,
+        require(not (name in files and files[name].is_symlink()) and dest.resolve() == dest,
                 f"Refusing a symlink in the overlay path {name}")
     if prepare:
         require(not git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"),
@@ -73,11 +77,15 @@ def check_sdk(root, prepare):
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dest)
+        for name, data in extra.items():
+            (root / name).write_bytes(data)
+    for name, data in extra.items():
+        require((root / name).read_bytes() == data, f"Windows cross-build patch mismatch at {name}")
     hashes = {}
     for name, src in sorted(files.items()):
         dest = root / name
         data = src.read_bytes()
-        require(dest.is_file() and dest.read_bytes() == data, f"Overlay mismatch at {name}")
+        require(dest.is_file() and dest.read_bytes() == extra.get(name, data), f"Overlay mismatch at {name}")
         hashes[name] = hashlib.sha256(data).hexdigest()
     print(f"Verified SDK {PIN}, recursive gitlinks and {len(files)} overlay files", flush=True)
     return hashes
@@ -150,7 +158,7 @@ def configure(args, overlay, after_codegen=False):
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     flags = "-O2 -DNDEBUG -gline-tables-only -fno-fast-math -ffp-contract=off"
-    if WINDOWS:
+    if WINDOWS or args.llvm_mingw:
         flags += " -gcodeview"
     config = {
         "CMAKE_BUILD_TYPE": "Release",
@@ -177,19 +185,30 @@ def configure(args, overlay, after_codegen=False):
             "AO2_CODEGEN_DIR": (out / "generated/default").as_posix(),
             "AO2_CODEGEN_MANIFEST": (out / "armyoftworecomp_manifest.toml").as_posix(),
         })
-        if WINDOWS:
+        if args.llvm_mingw:
+            config.pop("CMAKE_C_COMPILER")
+            config.pop("CMAKE_CXX_COMPILER")
+            config.update(CMAKE_TOOLCHAIN_FILE=(AOT / "cmake/llvm-mingw.cmake").as_posix(),
+                          AO2_LLVM_MINGW=args.llvm_mingw.as_posix(),
+                          AO2_LEGACY_LOG2F="OFF", AO2_LINUX_VULKAN="OFF",
+                          AO2_STEAMWORKS_SDK=(out / "no-steam").as_posix())
+        elif WINDOWS:
             config.update(CMAKE_EXE_LINKER_FLAGS_RELEASE="-Wl,/debug:full,/opt:ref,/opt:icf",
                           CMAKE_SHARED_LINKER_FLAGS_RELEASE="-Wl,/debug:full,/opt:ref,/opt:icf",
                           AO2_STEAMWORKS_SDK=(out / "no-steam").as_posix())
         else:
             config["SDL_X11_XTEST"] = "OFF"
     receipt = out / "research-build.json"
-    text = json.dumps(dict(sdk=PIN if overlay else None, flags=config, overlay=overlay),
-                      sort_keys=True, indent=2) + "\n"
+    record = dict(sdk=PIN if overlay else None, flags=config, overlay=overlay)
+    if args.llvm_mingw:
+        from windows_cross import EDITS
+        record["mingw"] = {name: hashlib.sha256((args.sdk / name).read_bytes()).hexdigest()
+                           for name in EDITS}
+    text = json.dumps(record, sort_keys=True, indent=2) + "\n"
     if (out / "CMakeCache.txt").exists():
         require(receipt.is_file() and receipt.read_text(encoding="utf-8") == text,
                 "Build configuration changed. Choose a fresh --out.")
-    if overlay and not after_codegen:
+    if overlay and not after_codegen and not args.llvm_mingw:
         manifest(out)
     write_if_changed(receipt, text)
     sp.run(["cmake", "-G", "Ninja", "-S", AOT, "-B", out,
@@ -203,6 +222,8 @@ def main():
     parser.add_argument("action", choices=["headless", "sdk", "probes", "game"])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sdk", type=Path)
+    parser.add_argument("--llvm-mingw", type=Path, help="Linux-hosted LLVM-MinGW UCRT root for Windows x64")
+    parser.add_argument("--linux-build", type=Path, help="sealed native Linux package with private generated sources")
     parser.add_argument("--prepare", action="store_true", help="apply the overlay once on a clean SDK")
     parser.add_argument("--configure-only", action="store_true")
     parser.add_argument("--arch", choices=["x86-64-v2", "x86-64-v3"], default="x86-64-v3")
@@ -213,6 +234,15 @@ def main():
     require(sys.platform in ("linux", "win32") and platform.machine().lower() in ("amd64", "x86_64"),
             "Requires native Linux or Windows x86-64")
     require(args.jobs > 0, "Use a positive job count")
+    cross = args.llvm_mingw is not None
+    require(bool(args.linux_build) == (cross and args.action == "game"),
+            "--linux-build is required only when cross-building the Windows game")
+    if cross:
+        require(sys.platform == "linux" and args.action != "headless",
+                "Use --llvm-mingw on Linux with sdk, probes or game")
+        import windows_cross
+        args.llvm_mingw = args.llvm_mingw.resolve()
+        windows_cross.setup(args.llvm_mingw)
     if args.direct6_python:
         require(args.action == "headless" and args.direct6_python.is_file(),
                 "Provide the Python executable for headless mode only.")
@@ -242,7 +272,7 @@ def main():
         require(not out.is_relative_to(args.sdk), "Keep --out outside the SDK.")
         if args.prepare:
             require(not out.exists() or not any(out.iterdir()), "Prepare with an empty --out.")
-        overlay = check_sdk(args.sdk, args.prepare)
+        overlay = check_sdk(args.sdk, args.prepare, cross)
     else:
         require(not args.prepare and not args.sdk, "Headless mode takes no SDK")
     configure(args, overlay)
@@ -254,29 +284,47 @@ def main():
         sp.run(["ctest", "--test-dir", out, "--output-on-failure"], check=True)
         return
     targets = ["rexglue", "rexruntime", "rexgpu-xenos"]
-    if args.action == "probes":
+    if cross:
+        targets = ["rexruntime", "ao2_lobby_server"]
+        if args.action == "probes":
+            targets += ["ao2_unicode_probe", "ao2_profile_probe", "ao2_sdk_seh_probe",
+                        "xenos_hlsl_test", "texture_loader_test"]
+    elif args.action == "probes":
         targets += ["ao2_session_probe", "ao2_input_probe", "ao2_unicode_probe",
                     "ao2_vulkan_factory", "ao2_host_controls_test"]
     sp.run([*build, "--target", *targets], check=True)
+    if cross:
+        sdk_bin = args.sdk / "out/win-amd64"
+        for name in ("rexruntime.dll", "rexruntime.pdb"):
+            shutil.copy2(sdk_bin / name, out / name)
+        windows_cross.stage_pe(args.llvm_mingw, out, [name + ".exe" for name in targets[1:]])
     if args.action == "game":
-        log = out / "codegen.log"
-        with log.open("wb") as stream:
-            result = sp.run([*build, "--target", "armyoftworecomp_codegen"],
-                            stdout=stream, stderr=sp.STDOUT)
+        if cross:
+            emitted = windows_cross.snapshot(args.linux_build.resolve(), out, AOT.parent, args.arch)
+            log = out / "native-codegen.log"
+        else:
+            log = out / "codegen.log"
+            with log.open("wb") as stream:
+                sp.run([*build, "--target", "armyoftworecomp_codegen"],
+                       stdout=stream, stderr=sp.STDOUT, check=True)
         proof = b"XEX patch applied successfully: base version: 0.0.0.1, new version: 0.0.2.1"
-        require(result.returncode == 0 and proof in log.read_bytes(), f"TU2 not confirmed. Inspect {log}")
+        require(proof in log.read_bytes(), f"TU2 not confirmed. Inspect {log}")
         for name in ("armyoftworecomp_init.h", "sources.cmake"):
             require((generated / name).is_file(), f"Generator did not emit {name}")
         configure(args, overlay, after_codegen=True)  # Read the new sources.cmake.
         sp.run([*build, "--target", "armyoftworecomp"], check=True)
-        if not WINDOWS:
+        if cross:
+            windows_cross.stage_pe(args.llvm_mingw, out, ["armyoftworecomp.exe"])
+            require(windows_cross.manifest.generated_hash(generated) == emitted,
+                    "Windows generated inventory changed while compiling")
+        elif not WINDOWS:
             for name in ("librexruntime.so", "librexgpu-xenos.so"):
                 shutil.copy2(args.sdk / "out/linux-amd64" / name, out / name)
             dynamic = sp.check_output(["readelf", "-d", out / "armyoftworecomp"])
             require(any((b"(RUNPATH)" in line or b"(RPATH)" in line) and b"[$ORIGIN]" in line
                         for line in dynamic.splitlines()), "Expected $ORIGIN loader path")
         stage_resources(out)
-        require(source_tree() == tree and check_sdk(args.sdk, False) == overlay,
+        require(source_tree() == tree and check_sdk(args.sdk, False, cross) == overlay,
                 "Source changed during build. Choose a fresh --out.")
         write_if_changed(out / "game-source-tree.txt", tree + "\n")
 
@@ -284,5 +332,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, sp.CalledProcessError) as error:
+    except (OSError, ValueError, sp.CalledProcessError) as error:
         sys.exit(str(error))
