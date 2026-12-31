@@ -1,5 +1,7 @@
 # Stage 1 • Linux host and native IPv6 campaign research
 
+> **Follow-up** · [One Linux builder for Linux and Windows](SINGLE_LINUX_BUILD.md) covers the LLVM-MinGW route, Windows runtime and probe links, private transfer and remaining tests. The baseline below predates this work.
+
 **This is a source prototype.** Linux now compiles all 70 application source files that can be built without the TU2-generated image. Paired Linux processes complete synthetic sessions over protected IPv6 through the SDK and the game's own service handlers. A playable Linux title, Windows interoperability and a campaign run remain unverified.
 
 [Reproduce the builds](aot/tools/research_build.md) · [Test the two computers](aot/tools/direct6/README.md) · [Inspect network coverage](aot/tools/session_loop6.md) · [Recover after a failure](aot/tools/diagnostics/README.md)

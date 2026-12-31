@@ -1,5 +1,7 @@
 # Stage 2 handoff • Army of Two, variant-b
 
+> **Current build path** · Use [the single Linux builder](SINGLE_LINUX_BUILD.md) on the latest variant-b commit for both binaries. Skip the old checkout pin, separate Windows compilation and manual sealing below. Run the new Windows test kit on the i5, then use the installed helpers with explicit paths. The original two-compiler instructions below reproduce the earlier baseline.
+
 **First milestone on Arch** — boot the EU TU2 campaign on the Arc A770, reach a real checkpoint using keyboard and mouse with audio, quit completely and reload it. Start here even if the Windows partner is unavailable. A menu screenshot alone leaves the most important parts of this milestone untested.
 
 | Role | Machine | Initial configuration |
@@ -12,7 +14,7 @@
 
 ## Paste into Codex on the Arch machine
 
-> Continue Stage 2 of homremwork/ArmyOfTwoRecompilation, variant-b. Read this handoff and STAGE1.md. Inspect the existing checkout and preserve local edits. Work through the Arch gates below using the actual machine, starting with toolchain, GPU and clean headless checks. Use only locally supplied legal EU disc and TU2 inputs. Never download missing game files, invent guest code or addresses, or publish private files. Build with the pinned overlaid SDK. Diagnose and fix the first reproducible failure, add a focused regression where possible, commit source fixes locally and retest. Keep both machines on the same source tree. Use native IPv6 with no virtual adapter, relay or IPv4 fallback for co-op. Keep PLAY lightweight and use paired TRACE for short reproductions. Do everything independent of the second PC first. Record the last passing gate, first failure, evidence paths and next exact command outside the repository. Distinguish tool tests, in-game results and untested assumptions.
+> Continue Stage 2 of homremwork/ArmyOfTwoRecompilation, variant-b. Read SINGLE_LINUX_BUILD.md first, then this handoff and STAGE1.md. Use the current variant-b checkout and build both targets on Arch. Keep the Windows PC for native tests. Inspect the existing checkout and preserve local edits. Work through the Arch gates below using the actual machine, starting with toolchain, GPU and clean headless checks. Use only locally supplied legal EU disc and TU2 inputs. Never download missing game files, invent guest code or addresses, or publish private files. Build with the pinned overlaid SDK. Diagnose and fix the first reproducible failure, add a focused regression where possible, commit source fixes locally and retest. Keep both machines on the same source tree. Use native IPv6 with no virtual adapter, relay or IPv4 fallback for co-op. Keep PLAY lightweight and use paired TRACE for short reproductions. Do everything independent of the second PC first. Record the last passing gate, first failure, evidence paths and next exact command outside the repository. Distinguish tool tests, in-game results and untested assumptions.
 
 ## Where Stage 1 stopped
 
@@ -126,7 +128,7 @@ grep -iE 'patch applied|0\.0\.2\.1|vulkan|adapter' "$solo/bootstrap.log"
 
 Keep the same `solo` path for the reload and archive the first bootstrap log before relaunching. Test cold and warm starts, intro and dialogue, first firefight, aim, focus loss and recapture, save, full exit and resume. Avoid saving settings into a package. A managed PLAY or TRACE launch rejects an explicit `log_file`.
 
-**720p trap confirmed in the Linux SDK.** The shipped `hardware.toml` selects `1920x1080`. Its preset takes precedence over the window dimensions passed by `play.py`. In an isolated SDK check, the dimensions alone resolved to 1080p and `REX_RESOLUTION=1280x720` resolved to 720p. Set the override below for both paired launches. Check the actual guest mode, internal rendering and display on hardware.
+**720p trap confirmed in the Linux SDK.** The shipped `hardware.toml` selects `1920x1080`. Its preset takes precedence over the window dimensions passed by `play.py`. In an isolated SDK check, the dimensions alone resolved to 1080p and `REX_RESOLUTION=1280x720` resolved to 720p. The current play.py passes the 720p preset explicitly. Keep the environment override below when reproducing the old baseline. Check the actual guest mode, internal rendering and display on hardware.
 
 ## 4. Bring up the partner and direct IPv6
 

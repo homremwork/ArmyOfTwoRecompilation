@@ -4,6 +4,8 @@ This tool starts with **two completed, trusted builds** of the same Git tree. Ea
 
 ## Linux build host
 
+[The Linux build controller](../../../SINGLE_LINUX_BUILD.md) already seals, compares and exports both completed targets. Continue at **Windows recipient** after a successful game build. The following commands are for manual packaging.
+
 From the repository root, seal each fresh output once. If already sealed, use the two verify commands alone. Substitute your actual Clang major and paths.
 
 ```bash
@@ -12,8 +14,8 @@ d=aot/tools/direct6
 linux=../versions/r01
 win=../windows-out/r01
 transfer=../transfer/r01
-python3 -B "$d/manifest.py" seal "$linux" --repo . --clang 19
-python3 -B "$d/manifest.py" seal "$win" --repo . --clang 19 --platform windows
+python3 -B "$d/manifest.py" seal "$linux" --repo . --clang 23
+python3 -B "$d/manifest.py" seal "$win" --repo . --clang 23 --platform windows
 pair=$(python3 -B "$d/manifest.py" verify "$linux")
 test "$pair" = "$(python3 -B "$d/manifest.py" verify "$win" --platform windows)"
 python3 -I -B "$d/package_windows.py" export "$win" "$transfer" --repo . --pair-id "$pair"
@@ -21,7 +23,7 @@ python3 -I -B "$d/package_windows.py" export "$win" "$transfer" --repo . --pair-
 
 Record the full pair ID, receipt SHA-256 and installer SHA-256 from the successful export. Communicate these three values independently over a trusted channel. Privately transfer only the new transfer directory to the other machine. Keep paths, file names and bytes intact. The pair ID covers the shared contract. The receipt additionally binds the particular Windows runtime, its settings and helper bytes. The digests depend on trusting the builder.
 
-Export stages the PE32+ AMD64 executable and DLLs already covered by the seal, checked-in default resources, project license, selected helper scripts and pinned direct Python requirements. It checks PE headers without executing the files. It excludes the separate disc and update, generated guest sources, SDK, symbols, private build receipts, saves, identities, keys and logs. Keep matching PDBs and source privately on the builder. Keep the executable private too. Compiled PE files can include developer path metadata. Use the required Microsoft C++ redistributable installed on Windows.
+Export stages the PE32+ AMD64 executable and DLLs already covered by the seal, checked-in default resources, project license, selected helper scripts and pinned direct Python requirements. It checks PE headers without executing the files. It excludes the separate disc and update, generated guest sources, SDK, symbols, private build receipts, saves, identities, keys and logs. Keep matching PDBs and source privately on the builder. Keep the executable private too. Compiled PE files can include developer path metadata. LLVM-MinGW uses Windows 10 UCRT and the staged libc++.dll and libunwind.dll from the pinned toolchain. A separate MSVC build may require a matching Microsoft C++ redistributable.
 
 ## Windows recipient
 

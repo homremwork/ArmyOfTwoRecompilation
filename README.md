@@ -1,5 +1,5 @@
 > **variant-b research branch**
-> Start with the [Stage 2 handoff for Arch and Windows](STAGE2_HANDOFF.md). See [Stage 1 results and limitations](STAGE1.md) and [the two-PC field guide](aot/tools/direct6/README.md) for native Linux and direct IPv6. The release badges and installation instructions below describe the upstream project.
+> Start with [Build both targets on Linux](SINGLE_LINUX_BUILD.md) for the current toolchain and [the Stage 2 handoff](STAGE2_HANDOFF.md) for hardware and campaign trials. See [Stage 1 results and limitations](STAGE1.md) and [the two-PC field guide](aot/tools/direct6/README.md) for native Linux and direct IPv6. The release badges and installation instructions below describe the upstream project.
 
 <p align="center">
   <img src="./aot/docs/logo.png" alt="Army of Two Recompilation">

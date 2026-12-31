@@ -1,12 +1,12 @@
 # Two-PC field guide for variant-b
 
-[Stage 1 evidence](../../../STAGE1.md) · [Building both platforms](../research_build.md) · [SDK routes and limits](../session_loop6.md) · [Capture and compare](../diagnostics/README.md) · [Trial ledger](campaign.csv)
+[Stage 1 evidence](../../../STAGE1.md) · [Build both on Linux](../../../SINGLE_LINUX_BUILD.md) · [Windows installation](WINDOWS_TRANSFER.md) · [SDK routes and limits](../session_loop6.md) · [Capture and compare](../diagnostics/README.md) · [Trial ledger](campaign.csv)
 
 **Research use between two trusted players.** First try the Ryzen 5 5600, Arch Linux and Arc A770 as host with Xenos Vulkan. Use the i5-7600, Windows 10 and GTX 1050 Ti as partner with native D3D12. Both binaries, their matching helpers and the two real network paths still need field validation. Keep builds, content, certificates, identities, IPs, logs and saves private.
 
 ## 1. Prepare each machine without game files
 
-Use one checkout of exactly the same Git commit per PC, LF line endings and short local paths. Start at the repository root in each shell. Use Python 3.11+ with TLS 1.3. Keep the environment, two private directories and version folders outside the checkout. Use a private user account and restrict the directories to that user, especially on Windows. Set both system clocks correctly.
+When using the Linux builder, run Windows commands with the installed helpers and an external venv. Skip the native build and manual seal steps. For independent builds, use one checkout of the same Git commit per PC with LF line endings and short local paths. Start at the repository root in each shell. Use Python 3.11+ with TLS 1.3. Keep the environment, two private directories and version folders outside the checkout. Use a private user account and restrict the directories to that user, especially on Windows. Set both system clocks correctly.
 
 On Arch in Bash
 

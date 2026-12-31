@@ -1,5 +1,7 @@
 # Native research builds
 
+For the one-machine workflow, follow [Build both targets on Linux](../../SINGLE_LINUX_BUILD.md). The native Windows developer shell in this older procedure applies only to the MSVC route.
+
 Run [research_build.py](research_build.py) from a trusted checkout of this branch. It uses local sources, keeps game inputs out of the output bundle, and never invokes the SDK download script. Use a separate, writable SDK clone per machine and build configuration. ReXGlue writes libraries to its own `out/<platform>` even with out-of-source CMake.
 
 ## Inputs
