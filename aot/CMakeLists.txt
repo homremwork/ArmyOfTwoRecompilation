@@ -333,3 +333,15 @@ if(WIN32)
         target_compile_options(ao2_install PRIVATE -march=x86-64-v2)
     endif()
 endif()
+
+# Tool mode uses the overlay's XSession and the real SDK memory allocator,
+# without the generated target. Only available in an overlaid source SDK.
+if(AO2_LINUX_VULKAN AND EXISTS "${REXSDK_DIR}/src/kernel/xam/xlive_net.h")
+    add_executable(ao2_session_probe EXCLUDE_FROM_ALL tools/session_probe.cpp)
+    target_link_libraries(ao2_session_probe PRIVATE rex::runtime)
+    target_include_directories(ao2_session_probe PRIVATE "${REXSDK_DIR}/src/kernel/xam")
+    rexglue_apply_target_settings(ao2_session_probe)
+    add_executable(ao2_unicode_probe EXCLUDE_FROM_ALL tools/test_unicode_config.cpp)
+    target_link_libraries(ao2_unicode_probe PRIVATE rex::runtime)
+    rexglue_apply_target_settings(ao2_unicode_probe)
+endif()

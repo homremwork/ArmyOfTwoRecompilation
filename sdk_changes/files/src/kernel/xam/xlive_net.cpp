@@ -25,6 +25,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/platform.h>
+#include <rex/system/user_module.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
@@ -336,11 +337,18 @@ int WaitReadable(uint64_t s, uint32_t timeout_ms) {
   return select(nfds, &fds, nullptr, nullptr, &tv);
 }
 
+// Tool mode initializes the kernel without an executable. title_id()
+// requires a loaded module. Retain the protocol's existing no-title value.
+uint32_t DiscoveryTitleId() {
+  auto* kernel = REX_KERNEL_STATE();
+  return kernel && kernel->GetExecutableModule() ? kernel->title_id() : 0;
+}
+
 void WriteHeader(Writer& w, PacketType type) {
   w.put(kMagic);
   w.put(kVersion);
   w.put<uint8_t>(type);
-  w.put<uint32_t>(REX_KERNEL_STATE() ? REX_KERNEL_STATE()->title_id() : 0);
+  w.put<uint32_t>(DiscoveryTitleId());
 }
 
 bool ReadHeader(Reader& r, PacketType* type) {
@@ -348,7 +356,7 @@ bool ReadHeader(Reader& r, PacketType* type) {
   if (r.get<uint16_t>() != kVersion) return false;
   *type = static_cast<PacketType>(r.get<uint8_t>());
   uint32_t title = r.get<uint32_t>();
-  uint32_t ours = REX_KERNEL_STATE() ? REX_KERNEL_STATE()->title_id() : 0;
+  uint32_t ours = DiscoveryTitleId();
   return r.ok && (title == ours || !title || !ours);
 }
 
