@@ -21,7 +21,7 @@
 // function and its object's class; and every pawn (enemies too) by name
 // ("P <frame> name loc .. rot .. vel .. hp .."). tools/sync_diff.py compares the logs of
 // both machines and prints the first frame that differs.
-#include <windows.h>
+#include "guest_region.h"
 
 #include <algorithm>
 #include <bit>
@@ -85,13 +85,7 @@ namespace
 
   bool Readable(const uint8_t *base, uint32_t addr, uint32_t size)
   {
-    MEMORY_BASIC_INFORMATION info;
-    if (!VirtualQuery(base + addr, &info, sizeof(info)) || info.State != MEM_COMMIT ||
-        (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-    {
-      return false;
-    }
-    return base + addr + size <= static_cast<const uint8_t *>(info.BaseAddress) + info.RegionSize;
+    return ao2::guest::Readable(base + addr, size);
   }
 
   std::string Name(const uint8_t *base, uint32_t index)

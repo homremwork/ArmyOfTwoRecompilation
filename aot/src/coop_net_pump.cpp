@@ -22,9 +22,10 @@
 #include <cstring>
 #include <mutex>
 
-#include <windows.h>
+#include "guest_region.h"
 
 #include <rex/cvar.h>
+#include <rex/thread.h>
 #include <rex/ppc.h>
 
 #include "coop.h"
@@ -66,13 +67,7 @@ namespace
   // A guest stack read that may run off the top of the stack (unmapped page).
   bool Readable(const uint8_t *base, uint32_t addr)
   {
-    MEMORY_BASIC_INFORMATION info;
-    if (!VirtualQuery(base + addr, &info, sizeof(info)) || info.State != MEM_COMMIT)
-    {
-      return false;
-    }
-    return !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-           base + addr + 4 <= static_cast<const uint8_t *>(info.BaseAddress) + info.RegionSize;
+    return ao2::guest::Readable(base + addr, 4);
   }
 
   void Report()
@@ -135,7 +130,7 @@ void CoopNetNoteGameSend(PPCContext &ctx, uint8_t *base)
       }
     }
     CoopDebugPrintf("game send #%u gap %.1f ms%s, thread %u: %s", lockstep_sends, gap, t_forced ? " (forced flush)" : "",
-                    GetCurrentThreadId(), chain);
+                    rex::thread::current_thread_system_id(), chain);
   }
   g_stats.last_send = now;
   g_stats.sends++;
@@ -187,7 +182,7 @@ extern "C" REX_FUNC(sub_830E72A0)
       }
       g_stats.last_pump = now;
       g_stats.pumps++;
-      g_stats.pump_thread = GetCurrentThreadId();
+      g_stats.pump_thread = rex::thread::current_thread_system_id();
     }
   }
   __imp__sub_830E72A0(ctx, base);

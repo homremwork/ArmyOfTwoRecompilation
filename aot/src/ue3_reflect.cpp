@@ -1,7 +1,8 @@
 // ue3_reflect.cpp - Reading UE3 objects by class and property name (see the header).
 #include "ue3_reflect.h"
 
-#include <windows.h>
+#include "guest_region.h"
+#include <chrono>
 
 #include <algorithm>
 #include <bit>
@@ -52,18 +53,12 @@ namespace
         return true;
       }
     }
-    MEMORY_BASIC_INFORMATION info;
-    if (!VirtualQuery(begin, &info, sizeof(info)) || info.State != MEM_COMMIT ||
-        (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-    {
+    ao2::guest::Region region;
+    if (!ao2::guest::Query(begin, region))
       return false;
-    }
-    const uint8_t *region_end = static_cast<const uint8_t *>(info.BaseAddress) + info.RegionSize;
     if (t_readable.size() < 4096)
-    {
-      t_readable.emplace_back(static_cast<const uint8_t *>(info.BaseAddress), region_end);
-    }
-    return end <= region_end;
+      t_readable.emplace_back(region.begin, region.end);
+    return end <= region.end;
   }
 
   // The chars of a GNames entry, "" when unreadable.
@@ -119,7 +114,8 @@ namespace ao2::ue3
     std::lock_guard lock(g_mutex);
     // A class not found (not loaded yet) is looked for again after 5 s,
     // not on every call (a scan of every object).
-    uint64_t now = GetTickCount64();
+    uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     if (auto it = g_classes.find(name);
         it != g_classes.end() && (it->second.first || now - it->second.second < 5000))
     {

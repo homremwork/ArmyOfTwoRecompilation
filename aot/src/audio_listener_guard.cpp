@@ -19,7 +19,7 @@
 #include "log_files.h"
 #include "ue3_reflect.h"
 
-#include <windows.h>
+#include "guest_region.h"
 
 #include <bit>
 #include <cstdint>
@@ -56,11 +56,7 @@ namespace
 
   bool Readable(const uint8_t *base, uint32_t addr, uint32_t size)
   {
-    const uint8_t *start = base + addr;
-    MEMORY_BASIC_INFORMATION info;
-    return VirtualQuery(start, &info, sizeof(info)) && info.State == MEM_COMMIT &&
-           !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-           start + size <= static_cast<const uint8_t *>(info.BaseAddress) + info.RegionSize;
+    return ao2::guest::Readable(base + addr, size);
   }
 
   bool LiveObject(const uint8_t *base, uint32_t object)

@@ -50,3 +50,17 @@ both ends. Avoid running the game as root.
 
 No game target, guest code, VDP traffic, XSession, real save or rendering
 is exercised by this suite. The LAN settings are a future integration test.
+
+## Real SDK object check
+
+After configuring the 1406e1b SDK with this repository's SDK overlay,
+run the following from the repository root. Supply the initialized SDK source
+tree and its configured build directory. This uses the real hook definitions
+and cvar headers, including code excluded from the standalone build.
+
+```sh
+CXX=clang++-19 aot/headless/compile_sdk.sh "$SDK" "$SDK_BUILD" out/objects
+```
+
+These objects are for interface verification only. Use CMake's actual target
+flags, required guest objects and a consistent SDK revision for a game link.

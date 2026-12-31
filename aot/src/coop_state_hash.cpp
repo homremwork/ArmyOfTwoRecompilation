@@ -33,7 +33,7 @@
 // UProperty: +0x44 ArrayDim, +0x48 ElementSize, +0x64 Offset; +0x80 = a bool's
 // bit mask / the struct of a struct property / the inner property of an array
 // (tools/ue3class.py).
-#include <windows.h>
+#include "guest_region.h"
 
 #include <algorithm>
 #include <bit>
@@ -97,15 +97,11 @@ namespace
     {
       return true;
     }
-    MEMORY_BASIC_INFORMATION info;
-    if (!VirtualQuery(reinterpret_cast<const void *>(begin), &info, sizeof(info)) || info.State != MEM_COMMIT ||
-        (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-    {
+    ao2::guest::Region region;
+    if (!ao2::guest::Query(base + addr, region))
       return false;
-    }
-    uintptr_t region = reinterpret_cast<uintptr_t>(info.BaseAddress);
-    g_regions[region] = region + info.RegionSize;
-    return end <= region + info.RegionSize;
+    g_regions[uintptr_t(region.begin)] = uintptr_t(region.end);
+    return end <= uintptr_t(region.end);
   }
 
   uint64_t HashBytes(const uint8_t *p, size_t n, uint64_t h = 0x243F6A8885A308D3ull)
