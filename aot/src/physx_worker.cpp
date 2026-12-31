@@ -25,7 +25,7 @@
 // Now a kick first waits until the worker has taken the previous one (woken
 // up, read its scene and step, reset "done"), so the kick's own wait for
 // "done" waits for that simulation as it was meant to.
-#include <windows.h>
+#include <thread>
 
 #include <atomic>
 #include <bit>
@@ -96,7 +96,7 @@ extern "C" REX_FUNC(sub_8286A290)
       {
         break;
       }
-      SwitchToThread();
+      std::this_thread::yield();
     }
     uint32_t waited = g_waited.fetch_add(1, std::memory_order_relaxed) + 1;
     if ((waited & (waited - 1)) == 0) // 1, 2, 4, 8, ...

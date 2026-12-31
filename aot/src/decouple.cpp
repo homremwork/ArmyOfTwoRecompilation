@@ -40,7 +40,7 @@
 // decouple.log.
 #include "decouple.h"
 
-#include <windows.h>
+#include "host_time.h"
 
 #include <algorithm>
 #include <bit>
@@ -111,17 +111,7 @@ namespace
     std::memcpy(base + addr, &value, 4);
   }
 
-  double NowMs()
-  {
-    static const double ms_per_tick = [] {
-      LARGE_INTEGER f;
-      QueryPerformanceFrequency(&f);
-      return 1000.0 / double(f.QuadPart);
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return double(t.QuadPart) * ms_per_tick;
-  }
+  using ao2::host::NowMs;
 
   void Log(const char *fmt, ...)
   {
@@ -130,9 +120,8 @@ namespace
     {
       return;
     }
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    std::fprintf(f, "[%02u:%02u:%02u.%03u] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    auto t = ao2::host::LogTime();
+    std::fprintf(f, "[%02u:%02u:%02u.%03u] ", t.hour, t.minute, t.second, t.millisecond);
     va_list args;
     va_start(args, fmt);
     std::vfprintf(f, fmt, args);

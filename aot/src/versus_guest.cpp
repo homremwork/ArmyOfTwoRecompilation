@@ -40,8 +40,6 @@
 #include "log_files.h"
 #include "ue3_reflect.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <atomic>
 #include <bit>

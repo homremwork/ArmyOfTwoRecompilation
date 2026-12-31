@@ -5,7 +5,7 @@
 // execClientStopMovie (sub_8230CAE0) and execShowLoadingMovie (sub_822EEB18)
 // to movie_trace.log with the script frame chain (raw words, UObjects named),
 // to find what keeps the "LOADING MAP" screen up.
-#include <windows.h>
+#include "guest_region.h"
 
 #include <bit>
 #include <cstdio>
@@ -39,9 +39,7 @@ namespace
   // False where the host page is not readable.
   bool Readable(const uint8_t *base, uint32_t addr)
   {
-    MEMORY_BASIC_INFORMATION info;
-    return VirtualQuery(base + addr, &info, sizeof(info)) && info.State == MEM_COMMIT &&
-           !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && (info.Protect & 0xEE);
+    return ao2::guest::Readable(base + addr, sizeof(uint32_t));
   }
 
   bool Plausible(uint32_t p)

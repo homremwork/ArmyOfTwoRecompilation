@@ -55,7 +55,7 @@
 // rotation at +696 and FOV at +460) tells how far it moved the view this step,
 // and GetPlayerViewPoint and the FOV take the part to lose off before they are
 // interpolated. SnipingOscillation, the scope's sway, stays: it is aiming.
-#include <windows.h>
+#include "host_time.h"
 
 #include <algorithm>
 #include <array>
@@ -220,11 +220,8 @@ namespace
     {
       return;
     }
-    LARGE_INTEGER t, freq;
-    QueryPerformanceCounter(&t);
-    QueryPerformanceFrequency(&freq);
     std::fprintf(f, "%.3f step %u alpha %.3f yaw %.1f -> %.1f%s predict yaw %.1f pitch %.1f orbit %.0f\n",
-                 double(t.QuadPart) * 1000.0 / double(freq.QuadPart), step, alpha, yaw_in, yaw_out, cut ? " cut" : "",
+                 ao2::host::NowMs(), step, alpha, yaw_in, yaw_out, cut ? " cut" : "",
                  predict_yaw, predict_pitch, orbit);
     if (--left % 256 == 0)
     {

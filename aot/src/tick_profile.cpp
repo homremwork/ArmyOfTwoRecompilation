@@ -11,11 +11,14 @@
 // (actors' Tick, script). Off by default (a thread_local test per call).
 #include "tick_profile.h"
 
-#include <windows.h>
+#include "host_time.h"
 
 #include <algorithm>
 #include <cstdio>
+#ifdef _WIN32
 #include <intrin.h>
+#include <windows.h>
+#endif
 
 #include <rex/cvar.h>
 #include <rex/ppc.h>
@@ -41,9 +44,10 @@ namespace
   Slot g_slots[kSlots];
   thread_local bool t_on = false;
   uint64_t g_ticks = 0;
-  uint64_t g_cycles_start = 0; // the game thread's CPU cycles at the tick's start
+  uint64_t g_cpu_start = 0; // the game thread's CPU ticks at the tick's start
 
-  uint64_t ThreadCycles()
+#ifdef _WIN32
+  uint64_t ThreadCpuTicks()
   {
     ULONG64 cycles = 0;
     QueryThreadCycleTime(GetCurrentThread(), &cycles);
@@ -51,7 +55,7 @@ namespace
   }
 
   // CPU cycles per ms (the thread's cycle count runs at the TSC rate).
-  double CyclesPerMs()
+  double CpuTicksPerMs()
   {
     static const double rate = [] {
       LARGE_INTEGER f, a, b;
@@ -67,17 +71,18 @@ namespace
     return rate;
   }
 
-  double NowMs()
+#else
+  // Linux reports the CPU time consumed by this thread, excluding sleeps.
+  uint64_t ThreadCpuTicks()
   {
-    static const double ms_per_tick = [] {
-      LARGE_INTEGER f;
-      QueryPerformanceFrequency(&f);
-      return 1000.0 / double(f.QuadPart);
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return double(t.QuadPart) * ms_per_tick;
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
   }
+  constexpr double CpuTicksPerMs() { return 1000000.0; }
+#endif
+
+  using ao2::host::NowMs;
 
   FILE *Log()
   {
@@ -109,7 +114,7 @@ namespace ao2::tickprof
     t_on = REXCVAR_GET(ao2_tick_profile_ms) > 0;
     if (t_on)
     {
-      g_cycles_start = ThreadCycles();
+      g_cpu_start = ThreadCpuTicks();
     }
   }
 
@@ -120,16 +125,15 @@ namespace ao2::tickprof
       return;
     }
     t_on = false;
-    double cpu_ms = double(ThreadCycles() - g_cycles_start) / CyclesPerMs();
+    double cpu_ms = double(ThreadCpuTicks() - g_cpu_start) / CpuTicksPerMs();
     ++g_ticks;
     double weight = 1.0 / double(std::min<uint64_t>(g_ticks, 600));
     bool log = tick_ms >= double(REXCVAR_GET(ao2_tick_profile_ms)) && g_ticks > 60 && Log();
     if (log)
     {
-      SYSTEMTIME t;
-      GetLocalTime(&t);
-      std::fprintf(Log(), "[%02u:%02u:%02u.%03u] tick %.2f ms, the game thread ran %.2f ms of it\n", t.wHour,
-                   t.wMinute, t.wSecond, t.wMilliseconds, tick_ms, cpu_ms);
+      auto t = ao2::host::LogTime();
+      std::fprintf(Log(), "[%02u:%02u:%02u.%03u] tick %.2f ms, the game thread ran %.2f ms of it\n", t.hour,
+                   t.minute, t.second, t.millisecond, tick_ms, cpu_ms);
       int order[kSlots];
       for (int i = 0; i < kSlots; ++i)
       {

@@ -15,7 +15,13 @@
 // the constructor returns, so the woken thread polls for it briefly. The wait
 // is bounded: the tickables (timers of delayed work) keep running, and a
 // command enqueued any other way is found a millisecond late at worst.
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#endif
 
 #include <atomic>
 
@@ -30,7 +36,11 @@ REXCVAR_DEFINE_BOOL(ao2_render_idle_sleep, true, "Gameplay",
 namespace
 {
   constexpr uint32_t kRenderCommandBuffer = 0x831E8BA8;
-  constexpr DWORD kMaxSleepMs = 1;
+  constexpr uint32_t kMaxSleepMs = 1;
+#ifndef _WIN32
+  std::mutex g_wait_mutex;
+  std::condition_variable g_enqueued;
+#endif
   constexpr uint32_t kCommitPolls = 4000; // ~0.1 ms
 
   // Enqueues begun (the address the rendering thread waits on).
@@ -59,7 +69,13 @@ extern "C" REX_FUNC(sub_82302DB0)
     g_enqueues.fetch_add(1);
     if (g_sleeping.load())
     {
+#ifdef _WIN32
       WakeByAddressSingle(&g_enqueues);
+#else
+      // Synchronize notification with the predicate-to-wait transition.
+      std::lock_guard lock(g_wait_mutex);
+      g_enqueued.notify_one();
+#endif
     }
   }
 }
@@ -82,7 +98,13 @@ extern "C" REX_FUNC(sub_825F4AF0)
   g_sleeping.store(1);
   if (g_enqueues.load() == seen && Empty(base))
   {
+#ifdef _WIN32
     WaitOnAddress(&g_enqueues, &seen, sizeof(seen), kMaxSleepMs);
+#else
+    std::unique_lock lock(g_wait_mutex);
+    g_enqueued.wait_for(lock, std::chrono::milliseconds(kMaxSleepMs),
+                        [seen] { return g_enqueues.load() != seen; });
+#endif
   }
   g_sleeping.store(0);
   if (g_enqueues.load() != seen)

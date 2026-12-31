@@ -34,7 +34,7 @@
 // opening Select Mission). GMalloc's Free and Realloc are watched: an object
 // whose proxy, scene info, mesh object or bone array is freed or moved is
 // forgotten before anything is written again.
-#include <windows.h>
+#include "host_time.h"
 
 #include <algorithm>
 #include <atomic>
@@ -269,13 +269,7 @@ namespace
     std::fflush(f);
   }
 
-  double NowMs()
-  {
-    LARGE_INTEGER t, f;
-    QueryPerformanceCounter(&t);
-    QueryPerformanceFrequency(&f);
-    return double(t.QuadPart) * 1000.0 / double(f.QuadPart);
-  }
+  using ao2::host::NowMs;
 
   void Report()
   {

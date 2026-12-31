@@ -11,8 +11,6 @@
 // for good (counter 0, rendering thread idle, network still up - seen after
 // a co-op cutscene at 120 FPS). The wait inside the fence loop is bounded
 // here, so the loop rechecks the counter; nothing else changes.
-#include <windows.h>
-
 #include <chrono>
 
 #include <rex/ppc.h>

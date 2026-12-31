@@ -42,7 +42,9 @@
 #include "ui_text.h"
 #include "ui_theme.h"
 
-#include <windows.h>
+#include "host_time.h"
+#include "runtime_symbol.h"
+#include <thread>
 
 #include <algorithm>
 #include <atomic>
@@ -114,17 +116,10 @@ namespace
     }
   }
 
-  template <typename Fn>
-  Fn Runtime(const char *name)
-  {
-    HMODULE runtime = GetModuleHandleW(L"rexruntime.dll");
-    return runtime ? reinterpret_cast<Fn>(GetProcAddress(runtime, name)) : nullptr;
-  }
-
   void SplitPlayers(uint32_t on, uint32_t keyboard_user, uint32_t p1_pads, uint32_t p2_pads)
   {
     using Fn = void (*)(uint32_t, uint32_t, uint32_t, uint32_t);
-    static Fn fn = Runtime<Fn>("rex_input_split_players");
+    static Fn fn = ao2::host::RuntimeSymbol<Fn>("rex_input_split_players");
     if (fn)
     {
       fn(on, keyboard_user, p1_pads, p2_pads);
@@ -134,7 +129,7 @@ namespace
   uint32_t Gamepads()
   {
     using Fn = uint32_t (*)();
-    static Fn fn = Runtime<Fn>("rex_input_gamepads");
+    static Fn fn = ao2::host::RuntimeSymbol<Fn>("rex_input_gamepads");
     return fn ? fn() : 0;
   }
 
@@ -455,7 +450,7 @@ namespace
       {
         break;
       }
-      Sleep(20);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     ctx = saved;
     Log(in ? "player 2 is signed in" : "player 2 is not signed in after 600 ms");
@@ -642,11 +637,10 @@ namespace ao2::split_join
     if (event == "QuitCoopClientLobby")
     {
       // Who left a joined lobby: the script run before it (a join cancelled a few seconds in, half the time).
-      SYSTEMTIME t;
-      GetLocalTime(&t);
+      auto t = ao2::host::LogTime();
       char when[64];
-      std::snprintf(when, sizeof(when), "  at %02d:%02d:%02d.%03d, after:", t.wHour, t.wMinute, t.wSecond,
-                    t.wMilliseconds);
+      std::snprintf(when, sizeof(when), "  at %02u:%02u:%02u.%03u, after:", t.hour, t.minute, t.second,
+                    t.millisecond);
       Log(when);
       Log(ao2::script_trace::Recent(base, 40).c_str());
     }

@@ -8,9 +8,10 @@
 // exclusive of the nested ones (an actor ticking its components or an attached actor), and writes the
 // classes that cost the most to actor_profile.log every 5 s: ms per second (= % of the thread) and calls
 // per second. Off by default (one test per call).
-#include <windows.h>
+#include "host_time.h"
 
 #include <algorithm>
+#include <thread>
 #include <bit>
 #include <cstring>
 #include <cstdio>
@@ -44,19 +45,14 @@ namespace
   double g_child_ms = 0.0; // time of nested actor ticks inside the running one
   int g_depth = 0;
   double g_window_start = 0.0;
-  DWORD g_thread = 0;
-
-  double NowMs()
+  // Share the first caller across all hook template instantiations.
+  bool OnActorThread()
   {
-    static const double ms_per_tick = [] {
-      LARGE_INTEGER f;
-      QueryPerformanceFrequency(&f);
-      return 1000.0 / double(f.QuadPart);
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return double(t.QuadPart) * ms_per_tick;
+    static const auto first = std::this_thread::get_id();
+    return first == std::this_thread::get_id();
   }
+
+  using ao2::host::NowMs;
 
   uint32_t LoadU32(const uint8_t *base, uint32_t addr)
   {
@@ -88,9 +84,8 @@ namespace
     {
       total += r.second.ms;
     }
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    std::fprintf(Log(), "[%02u:%02u:%02u] actor ticks %.1f ms/s over %.1f s\n", t.wHour, t.wMinute, t.wSecond,
+    auto t = ao2::host::LogTime();
+    std::fprintf(Log(), "[%02u:%02u:%02u] actor ticks %.1f ms/s over %.1f s\n", t.hour, t.minute, t.second,
                  total / seconds, seconds);
     for (size_t i = 0; i < rows.size() && i < 15; ++i)
     {
@@ -113,12 +108,7 @@ namespace
       Original(ctx, base);
       return;
     }
-    DWORD thread = GetCurrentThreadId();
-    if (!g_thread)
-    {
-      g_thread = thread; // the first caller: the game thread (actors tick only there)
-    }
-    if (thread != g_thread)
+    if (!OnActorThread())
     {
       Original(ctx, base);
       return;

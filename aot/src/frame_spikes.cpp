@@ -10,7 +10,7 @@
 // flag test per mark).
 #include "frame_spikes.h"
 
-#include <windows.h>
+#include "host_time.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -41,17 +41,7 @@ namespace
   double g_last_dump = 0.0;
   uint32_t g_spikes = 0, g_presents = 0;
 
-  double NowMs()
-  {
-    static const double ms_per_tick = [] {
-      LARGE_INTEGER f;
-      QueryPerformanceFrequency(&f);
-      return 1000.0 / double(f.QuadPart);
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return double(t.QuadPart) * ms_per_tick;
-  }
+  using ao2::host::NowMs;
 
   FILE *Log()
   {
@@ -122,10 +112,9 @@ namespace ao2::spikes
       }
     }
     FILE *f = Log();
-    SYSTEMTIME t;
-    GetLocalTime(&t);
+    auto t = ao2::host::LogTime();
     std::fprintf(f, "[%02u:%02u:%02u.%03u] spike: present interval %.2f ms (frame %.2f ms) | %u spikes in %u presents\n",
-                 t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, interval_ms, period_ms, spikes, presents);
+                 t.hour, t.minute, t.second, t.millisecond, interval_ms, period_ms, spikes, presents);
     for (size_t i = 0; i < n; ++i)
     {
       const Entry &m = copy[i];

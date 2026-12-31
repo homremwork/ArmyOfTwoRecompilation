@@ -5,7 +5,12 @@
 // for each other. This times the guest's kernel wait wrappers and the waits
 // the port already hooks, per thread, and writes "waits ms/s" lines to
 // native_gpu.log every 2 s. Off by default (a flag test per wait).
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <pthread.h>
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -17,7 +22,11 @@
 #include <rex/cvar.h>
 #include <rex/ppc.h>
 
+#ifdef AO2_LINUX_VULKAN
+#include <rex/logging.h>
+#else
 #include "gpu/native/renderer.h"
+#endif
 #include "perf_waits.h"
 
 REXCVAR_DEFINE_BOOL(ao2_perf_waits, false, "Debug",
@@ -55,6 +64,7 @@ namespace
   {
     thread_local ThreadWaits *t = [] {
       auto *w = new ThreadWaits;
+#ifdef _WIN32
       PWSTR desc = nullptr;
       if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)) && desc)
       {
@@ -67,6 +77,11 @@ namespace
       {
         w->name = "thread " + std::to_string(GetCurrentThreadId());
       }
+#else
+      char name[16]{};
+      w->name = pthread_getname_np(pthread_self(), name, sizeof(name)) == 0 && name[0]
+                    ? name : "thread " + std::to_string(gettid());
+#endif
       std::lock_guard lock(g_mutex);
       g_threads.push_back(w);
       return w;
@@ -101,7 +116,11 @@ namespace
       }
       if (any)
       {
+#ifdef AO2_LINUX_VULKAN
+        REXLOG_INFO("{}", line);
+#else
         ao2::gpu::NativeLog("%s\n", line);
+#endif
       }
     }
   }
