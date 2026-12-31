@@ -31,8 +31,12 @@
 #include "graphics_menu.h"
 #include "steam_net.h"
 #include "menu_mouse.h"
+#ifdef AO2_LINUX_VULKAN
+#include "vulkan_backend.h"
+#else
 #include "gpu/native/native_graphics_system.h"
 #include "gpu/native/renderer.h"
+#endif
 #include "game_patches.h"
 #include "cutscene_skip.h"
 #include "log_files.h"
@@ -62,6 +66,10 @@ public:
 
   void OnPreSetup(rex::RuntimeConfig &config) override
   {
+#ifdef AO2_LINUX_VULKAN
+    config.gpu_plugin = ao2::vulkan::SelectPlugin(config.gpu_plugin);
+    config.graphics = ao2::vulkan::Load(config.gpu_plugin);
+#else
     if (REXCVAR_GET(ao2_native_gpu) == "on")
     {
       // Native D3D12 renderer: the Xenos emulation plugin is never loaded.
@@ -78,6 +86,7 @@ public:
                     backend);
       }
     }
+#endif
   }
 
   // void OnLoadXexImage(std::string& xex_image) override {}
@@ -133,7 +142,9 @@ public:
 
     if (window())
     {
+#ifndef AO2_LINUX_VULKAN
       ao2::gpu::SetPresentWindow(window()->GetNativeWindowHandle());
+#endif
       ao2::aspect::SetWindow(window()->GetNativeWindowHandle());
       ao2::mouse::Attach(window());
       ao2::skip::Attach(window());
@@ -141,12 +152,14 @@ public:
       ao2::menumouse::Attach(window());
       ao2::menu::Attach(window(), imgui_drawer(), immediate_drawer(),
                         static_cast<rex::input::InputSystem *>(runtime()->input_system()), game_data_root());
+#ifndef AO2_LINUX_VULKAN
       if (!window()->IsFullscreen())
       {
         // The default window (1280x720 logical at the display's DPI) can be
         // larger than the screen, which crops the picture.
         ao2::gpu::FitWindowToMonitor(window()->GetNativeWindowHandle());
       }
+#endif
     }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS

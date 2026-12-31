@@ -36,17 +36,27 @@ else()
     message(FATAL_ERROR "Unsupported platform: ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
-execute_process(
+if(NOT REXSDK_DIR)
+  execute_process(
     COMMAND ${CMAKE_COMMAND}
             "-DREXSDK_VERSION='${REXSDK_VERSION}'"
             "-DREXSDK_PLATFORM=${REXSDK_PLATFORM}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/fetch-rexglue-sdk.cmake")
+endif()
 
  set(REXSDK_VERSION "")
 
 option(AO2_USA "Build from the USA disc and its Title Update 2" OFF)
 if(AO2_USA)
     include(cmake/usa.cmake)
+endif()
+option(AO2_LINUX_VULKAN "Experimental SDK Vulkan route instead of the in-tree D3D12 backend" OFF)
+if(AO2_LINUX_VULKAN)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT REXSDK_DIR)
+        message(FATAL_ERROR "AO2_LINUX_VULKAN requires Linux and -DREXSDK_DIR=<SDK source tree>")
+    endif()
+    enable_language(C)
+    set(REXGLUE_USE_VULKAN ON CACHE BOOL "Vulkan" FORCE)
 endif()
 include(generated/rexglue.cmake)
 
@@ -177,13 +187,43 @@ if(WIN32)
     )
 endif()
 
+set(AO2_PLUGINS xenos)
+if(AO2_LINUX_VULKAN)
+    # The D3D12 trace, native renderer, translator and WaitOnAddress hook
+    # are tightly coupled. Keep guest PM4 intact for the SDK plugin.
+    list(FILTER ARMYOFTWORECOMP_SOURCES EXCLUDE REGEX "^src/gpu/")
+    add_executable(ao2_vulkan_factory EXCLUDE_FROM_ALL tools/vulkan_factory.cpp)
+    target_include_directories(ao2_vulkan_factory PRIVATE src)
+    target_link_libraries(ao2_vulkan_factory PRIVATE rex::runtime)
+    if(TARGET rexgpu-native)
+        list(APPEND AO2_PLUGINS native)
+        target_compile_definitions(ao2_vulkan_factory PRIVATE AO2_HAS_NATIVE_VULKAN)
+    endif()
+    # rexglue_configure_target injects a windowed main. This smoke test has
+    # its own main and only needs the runtime loader and staged GPU plugins.
+    rexglue_apply_target_settings(ao2_vulkan_factory)
+    foreach(plugin IN LISTS AO2_PLUGINS)
+        add_dependencies(ao2_vulkan_factory rexgpu-${plugin})
+        add_custom_command(TARGET ao2_vulkan_factory POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:rexgpu-${plugin}> $<TARGET_FILE_DIR:ao2_vulkan_factory>
+            VERBATIM)
+    endforeach()
+endif()
+
 if(WIN32)
     add_executable(armyoftworecomp WIN32 ${ARMYOFTWORECOMP_SOURCES})
 else()
     add_executable(armyoftworecomp ${ARMYOFTWORECOMP_SOURCES})
 endif()
 
-rexglue_setup_target(armyoftworecomp GPU_PLUGINS xenos)
+rexglue_setup_target(armyoftworecomp GPU_PLUGINS ${AO2_PLUGINS})
+if(AO2_LINUX_VULKAN)
+    target_compile_definitions(armyoftworecomp PRIVATE AO2_LINUX_VULKAN)
+    if(TARGET rexgpu-native)
+        target_compile_definitions(armyoftworecomp PRIVATE AO2_HAS_NATIVE_VULKAN)
+    endif()
+endif()
 if(AO2_USA)
     set_target_properties(armyoftworecomp PROPERTIES OUTPUT_NAME armyoftworecomp_usa)
     set_property(SOURCE src/main.cpp src/lobby_router.cpp APPEND PROPERTY COMPILE_DEFINITIONS AO2_USA)
