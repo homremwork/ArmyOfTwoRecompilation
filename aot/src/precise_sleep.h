@@ -11,7 +11,12 @@
 // a fixed 3 ms held 120 FPS). What is left after the wake the caller spins.
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <chrono>
+#include <thread>
+#endif
 
 #include <algorithm>
 
@@ -23,16 +28,19 @@ namespace ao2
     // Sleeps `seconds` minus the margin (nothing if that is not positive).
     void Sleep(double seconds, double min_margin_s)
     {
+#ifdef _WIN32
       if (!InForeground())
       {
         min_margin_s = std::max(min_margin_s, kBackgroundMarginS);
       }
+#endif
       double margin = std::clamp(late_s_ + kExtraS, min_margin_s, kMaxMarginS);
       double request = seconds - margin;
-      if (request <= 0.0)
+      if (!(request > 0.0))
       {
         return;
       }
+#ifdef _WIN32
       if (!timer_)
       {
         timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -49,6 +57,15 @@ namespace ao2
       WaitForSingleObject(timer_, 100);
       QueryPerformanceCounter(&end);
       double late = double(end.QuadPart - start.QuadPart) / double(freq.QuadPart) - request;
+#else
+      // As in the Linux port, adapt to measured lateness without a window
+      // focus heuristic. Keep the 100 ms wait bound of the Windows timer.
+      using Clock = std::chrono::steady_clock;
+      const auto wait = std::chrono::duration<double>(std::min(request, 0.1));
+      const auto start = Clock::now();
+      std::this_thread::sleep_until(start + std::chrono::ceil<Clock::duration>(wait));
+      const double late = std::chrono::duration<double>(Clock::now() - start).count() - request;
+#endif
       late_s_ = std::max(std::max(late, 0.0), late_s_ * 0.99);
     }
 
@@ -59,6 +76,7 @@ namespace ao2
     }
 
   private:
+#ifdef _WIN32
     // Whether the foreground window is this process's (looked up every 100 ms).
     static bool InForeground()
     {
@@ -75,10 +93,11 @@ namespace ao2
       return foreground;
     }
 
-    static constexpr double kExtraS = 0.0002;
     static constexpr double kBackgroundMarginS = 0.003;
-    static constexpr double kMaxMarginS = 0.006;
     HANDLE timer_ = nullptr;
+#endif
+    static constexpr double kExtraS = 0.0002;
+    static constexpr double kMaxMarginS = 0.006;
     double late_s_ = 0.0;
   };
 } // namespace ao2

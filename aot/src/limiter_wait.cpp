@@ -14,7 +14,9 @@
 // which ends the frame at the exact time as before. How long before follows
 // the timer's lateness (precise_sleep.h): with the window in the background
 // it wakes milliseconds late, and a fixed 0.6 ms made every frame late.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <chrono>
 #include <cstring>
