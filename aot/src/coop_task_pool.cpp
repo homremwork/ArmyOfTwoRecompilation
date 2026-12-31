@@ -11,7 +11,8 @@
 // it hands to a worker to be finished (FQueuedThread::DoWork, sub_82461F60: r3 = thread, r4 = work; the thread
 // clears +20 when it is done), so the tasks run one after another in the order they were queued, on both
 // machines alike.
-#include <windows.h>
+#include "game_thread.h"
+#include "coop_wait.h"
 
 #include <bit>
 #include <chrono>
@@ -32,22 +33,6 @@ REXCVAR_DEFINE_BOOL(ao2_coop_sync_pool, false, "Online",
 
 namespace
 {
-  bool IsGameThread()
-  {
-    thread_local int main_thread = -1;
-    if (main_thread < 0)
-    {
-      main_thread = 0;
-      PWSTR name = nullptr;
-      if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &name)) && name)
-      {
-        main_thread = std::wcsstr(name, L"Main XThread") ? 1 : 0;
-        LocalFree(name);
-      }
-    }
-    return main_thread == 1;
-  }
-
   uint32_t LoadVolatile(const uint8_t *base, uint32_t addr)
   {
     uint32_t v = *reinterpret_cast<const volatile uint32_t *>(base + addr);
@@ -60,29 +45,14 @@ extern "C" REX_FUNC(sub_82461F60)
 {
   uint32_t thread = ctx.r3.u32;
   __imp__sub_82461F60(ctx, base);
-  if (!REXCVAR_GET(ao2_coop_sync_pool) || !thread || !IsGameThread() || !ao2::coop::OnlineLockstep(base))
+  if (!REXCVAR_GET(ao2_coop_sync_pool) || !thread || !ao2::IsGameThread() || !ao2::coop::OnlineLockstep(base))
   {
     return;
   }
   using Clock = std::chrono::steady_clock;
   auto start = Clock::now();
-  uint32_t spins = 0;
   // QueuedWork (+20) goes back to 0 when the worker has run the item (and any it was handed straight after).
-  while (LoadVolatile(base, thread + 20) != 0)
-  {
-    if ((++spins & 0xFF) == 0)
-    {
-      if (Clock::now() - start > std::chrono::seconds(2))
-      {
-        break; // a task that waits for the game thread: do not hang
-      }
-      Sleep(0);
-    }
-    else
-    {
-      YieldProcessor();
-    }
-  }
+  ao2::coop::WaitForWork([=] { return LoadVolatile(base, thread + 20) != 0; }, start + std::chrono::seconds(2));
   static uint32_t waits = 0;
   static double total_ms = 0.0, max_ms = 0.0;
   double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();

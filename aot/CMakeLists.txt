@@ -259,7 +259,7 @@ if(WIN32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
     target_sources(armyoftworecomp PRIVATE src/identity_openssl.cpp)
-    target_link_libraries(armyoftworecomp PRIVATE OpenSSL::Crypto)
+    target_link_libraries(armyoftworecomp PRIVATE OpenSSL::Crypto ${CMAKE_DL_LIBS})
 endif()
 
 # Online play over Steam (src/steam_net.cpp) with the Steamworks SDK in

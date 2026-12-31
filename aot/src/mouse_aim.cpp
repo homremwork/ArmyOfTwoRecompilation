@@ -62,7 +62,11 @@
 #include "ue3_reflect.h"
 #include "ui_blur.h"
 
-#include <windows.h>
+#include "game_thread.h"
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+#include <thread>
 
 #include <algorithm>
 #include <array>
@@ -109,7 +113,7 @@ REXCVAR_DEFINE_BOOL(ao2_coop_test_local, false, "Debug",
 
 namespace
 {
-  using clock = std::chrono::steady_clock;
+  using MouseClock = std::chrono::steady_clock;
 
   // Native aiming counts as idle after this long without a camera update.
   constexpr auto kNativeIdle = std::chrono::milliseconds(250);
@@ -131,15 +135,15 @@ namespace
   std::mutex g_mutex;
   float g_dx = 0.0f; // Mouse counts not applied yet.
   float g_dy = 0.0f;
-  clock::time_point g_last_take;
+  MouseClock::time_point g_last_take;
   std::atomic<int64_t> g_native_seen{0}; // clock ticks of the last camera update
 
   rex::ui::Window *g_window = nullptr;
 
   bool NativeActive()
   {
-    auto seen = clock::time_point(clock::duration(g_native_seen.load(std::memory_order_relaxed)));
-    return REXCVAR_GET(ao2_mouse_aim) && clock::now() - seen < kNativeIdle;
+    auto seen = MouseClock::time_point(MouseClock::duration(g_native_seen.load(std::memory_order_relaxed)));
+    return REXCVAR_GET(ao2_mouse_aim) && MouseClock::now() - seen < kNativeIdle;
   }
 
   void TakeDelta(float &dx, float &dy)
@@ -149,7 +153,7 @@ namespace
     dy = g_dy;
     g_dx = 0.0f;
     g_dy = 0.0f;
-    g_last_take = clock::now();
+    g_last_take = MouseClock::now();
   }
 
   class MouseListener : public rex::ui::WindowInputListener
@@ -472,7 +476,7 @@ namespace
   struct SentTurn
   {
     int yaw = 0, pitch = 0;
-    clock::time_point when;
+    MouseClock::time_point when;
   };
   constexpr auto kSentTurnLife = std::chrono::milliseconds(1500);
   constexpr size_t kMaxSentTurns = 128;
@@ -486,7 +490,7 @@ namespace
 
   void DropOldSent()
   {
-    auto now = clock::now();
+    auto now = MouseClock::now();
     while (!g_unapplied.empty() &&
            (now - g_unapplied.front().when > kSentTurnLife || g_unapplied.size() > kMaxSentTurns))
     {
@@ -498,7 +502,7 @@ namespace
   {
     if (yaw || pitch)
     {
-      g_unapplied.push_back(SentTurn{yaw, pitch, clock::now()});
+      g_unapplied.push_back(SentTurn{yaw, pitch, MouseClock::now()});
       DropOldSent();
     }
   }
@@ -1076,7 +1080,7 @@ namespace ao2::mouse
   void InjectDelta(float dx, float dy)
   {
     std::lock_guard lock(g_mutex);
-    if (clock::now() - g_last_take > kStaleDelta)
+    if (MouseClock::now() - g_last_take > kStaleDelta)
     {
       g_dx = 0.0f;
       g_dy = 0.0f;
@@ -1138,7 +1142,7 @@ namespace ao2::mouse
     float dx, dy;
     {
       std::lock_guard lock(g_mutex);
-      bool stale = clock::now() - g_last_take > kStaleDelta;
+      bool stale = MouseClock::now() - g_last_take > kStaleDelta;
       dx = stale ? 0.0f : g_dx;
       dy = stale ? 0.0f : g_dy;
     }
@@ -1258,12 +1262,12 @@ namespace ao2::mouse
 
   uint32_t AimTogglePawn(PPCContext &ctx, uint8_t *base, uint32_t user)
   {
-    auto looked = clock::time_point(clock::duration(g_look_seen.load(std::memory_order_relaxed)));
+    auto looked = MouseClock::time_point(MouseClock::duration(g_look_seen.load(std::memory_order_relaxed)));
     if (user >= 4)
     {
       return 0;
     }
-    bool in_play = clock::now() - looked < kNativeIdle;
+    bool in_play = MouseClock::now() - looked < kNativeIdle;
     uint32_t controller =
         LockstepMouse(base) ? LocalController(ctx, base) : ControllerOf(ctx, base, PlayerIdOfPad(ctx, base, user));
     uint32_t holder = controller ? LoadU32(base, controller + 2024) : 0;
@@ -1342,8 +1346,12 @@ namespace ao2::mouse
   {
     using Fn = uint32_t (*)();
     static Fn fn = []() -> Fn {
+#ifdef _WIN32
       HMODULE runtime = GetModuleHandleW(L"rexruntime.dll");
       return runtime ? reinterpret_cast<Fn>(GetProcAddress(runtime, "rex_input_keyboard_user")) : nullptr;
+#else
+      return reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "rex_input_keyboard_user"));
+#endif
     }();
     return fn ? fn() : 0;
   }
@@ -1363,7 +1371,7 @@ namespace ao2::mouse
     constexpr double kExponent = 2.0;
     constexpr double kMaxPush = 0.88;
     constexpr double kStickFullCountsPerSecond = 1500.0;
-    static clock::time_point last;
+    static MouseClock::time_point last;
     static int32_t held_x = 0, held_y = 0;
     if (NativeActive())
     {
@@ -1372,15 +1380,15 @@ namespace ao2::mouse
     }
     // In the main menu and the lobby the right stick turns their camera:
     // the mouse is for the menus there, its movement is dropped.
-    auto looked = clock::time_point(clock::duration(g_look_seen.load(std::memory_order_relaxed)));
-    if (clock::now() - looked >= kNativeIdle)
+    auto looked = MouseClock::time_point(MouseClock::duration(g_look_seen.load(std::memory_order_relaxed)));
+    if (MouseClock::now() - looked >= kNativeIdle)
     {
       float dx, dy;
       TakeDelta(dx, dy);
       held_x = held_y = 0;
       return false;
     }
-    auto now = clock::now();
+    auto now = MouseClock::now();
     double dt = std::chrono::duration<double>(now - last).count();
     if (dt < 0.008 && (held_x || held_y))
     {
@@ -1429,19 +1437,8 @@ extern "C" REX_FUNC(sub_82A95F70)
   // (Main XThread, once per frame) goes through the engine now; the other
   // threads sleep a little per poll and only skip movies (PollMovieThread:
   // the player's only use of input).
-  thread_local int main_thread = -1;
-  if (main_thread < 0)
-  {
-    main_thread = 0;
-    PWSTR name = nullptr;
-    if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &name)) && name)
-    {
-      main_thread = std::wcsstr(name, L"Main XThread") ? 1 : 0;
-      LocalFree(name);
-    }
-  }
   uint32_t receiver = client ? LoadU32(base, client + 52) : 0;
-  if (!main_thread)
+  if (!ao2::IsGameThread())
   {
     if (receiver && ao2::skip::IsMovieReceiver(base, receiver))
     {
@@ -1451,7 +1448,7 @@ extern "C" REX_FUNC(sub_82A95F70)
     {
       ao2::skip::PollWhileMovie(ctx, base);
     }
-    Sleep(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return;
   }
   g_in_shell.store(InShell(base), std::memory_order_relaxed);
@@ -1631,7 +1628,7 @@ extern "C" REX_FUNC(sub_82365150)
   uint32_t holder = controller ? LoadU32(base, controller + 2024) : 0;
   if (!InShell(base))
   {
-    g_look_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    g_look_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
   }
   // Driving a vehicle (the controller's pawn +452 is the vehicle, not the
   // character) this still runs, but the view is the vehicle's camera: a
@@ -1648,7 +1645,7 @@ extern "C" REX_FUNC(sub_82365150)
     // replayed identically on both machines (see the top of this file).
     if (controller == g_local_controller)
     {
-      g_native_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+      g_native_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
       g_view_locked = !PlayerTurnsView(ctx, base, holder);
       LearnPitchLimits(base, holder, LoadF32(base, holder + 3620));
     }
@@ -1682,7 +1679,7 @@ extern "C" REX_FUNC(sub_82365150)
     __imp__sub_82365150(ctx, base);
     return;
   }
-  g_native_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+  g_native_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
   g_view_locked = !PlayerTurnsView(ctx, base, holder);
 
   float dx, dy;
@@ -1784,7 +1781,7 @@ extern "C" REX_FUNC(sub_822F66C0)
   // On a turret UpdateLookingAction does not run: this is the sign of play.
   if (!InShell(base))
   {
-    g_look_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    g_look_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
   }
   UnlagTurret(base, pawn);
   float yaw = 0.0f, pitch = 0.0f;
@@ -1792,7 +1789,7 @@ extern "C" REX_FUNC(sub_822F66C0)
   {
     if (controller == g_local_controller)
     {
-      g_native_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+      g_native_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
     }
     auto it = g_pending.find(controller);
     if (it == g_pending.end())
@@ -1818,7 +1815,7 @@ extern "C" REX_FUNC(sub_822F66C0)
     {
       return;
     }
-    g_native_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    g_native_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
     g_single_controller = controller;
     float dx, dy;
     TakeDelta(dx, dy);
@@ -1919,7 +1916,7 @@ extern "C" REX_FUNC(sub_8233FE78)
   {
     if (controller == g_local_controller)
     {
-      g_native_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+      g_native_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
     }
     auto it = g_pending.find(controller);
     if (it == g_pending.end())
@@ -1945,7 +1942,7 @@ extern "C" REX_FUNC(sub_8233FE78)
     {
       return;
     }
-    g_native_seen.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    g_native_seen.store(MouseClock::now().time_since_epoch().count(), std::memory_order_relaxed);
     g_single_controller = controller;
     float dx, dy;
     TakeDelta(dx, dy);
