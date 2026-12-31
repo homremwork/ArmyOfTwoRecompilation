@@ -140,6 +140,8 @@ set(ARMYOFTWORECOMP_SOURCES
     src/gpu/occlusion_wait.cpp
     src/pgo.cpp
     src/coop_debug.cpp
+    src/coop_diagnostics.cpp
+    src/direct6.cpp
     src/coop_net_pump.cpp
     src/coop_sync_trace.cpp
     src/coop_state_hash.cpp
@@ -203,6 +205,21 @@ if(AO2_LINUX_VULKAN)
     # The D3D12 trace, native renderer, translator and WaitOnAddress hook
     # are tightly coupled. Keep guest PM4 intact for the SDK plugin.
     list(FILTER ARMYOFTWORECOMP_SOURCES EXCLUDE REGEX "^src/gpu/")
+    # Direct/LAN services take the place of Winsock presence and public relay.
+    # GDI texture overlays, D3D counters and crash dumps stay Windows-only.
+    list(REMOVE_ITEM ARMYOFTWORECOMP_SOURCES
+        src/openportroid_net.cpp src/coop_invite.cpp
+        src/cyrillic_fonts.cpp src/keyboard_prompts.cpp
+        src/perf_overlay.cpp src/hang_watchdog.cpp)
+    list(APPEND ARMYOFTWORECOMP_SOURCES src/local_online.cpp src/host_controls.cpp)
+    # No generated title or window required. Drive real SDK events and hooks.
+    add_executable(ao2_host_controls_test EXCLUDE_FROM_ALL
+        tools/host_controls_test.cpp src/host_controls.cpp src/midasm_hooks.cpp)
+    target_include_directories(ao2_host_controls_test PRIVATE src)
+    target_compile_definitions(ao2_host_controls_test PRIVATE AO2_LINUX_VULKAN)
+    target_link_libraries(ao2_host_controls_test PRIVATE rex::runtime)
+    rexglue_apply_target_settings(ao2_host_controls_test)
+
     add_executable(ao2_vulkan_factory EXCLUDE_FROM_ALL tools/vulkan_factory.cpp)
     target_include_directories(ao2_vulkan_factory PRIVATE src)
     target_link_libraries(ao2_vulkan_factory PRIVATE rex::runtime)
@@ -269,14 +286,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(AO2_CXX_SOURCES ${ARMYOFTWORECOMP_SOURCES})
     list(FILTER AO2_CXX_SOURCES INCLUDE REGEX "\\.cpp$")
     set_source_files_properties(${AO2_CXX_SOURCES} PROPERTIES COMPILE_OPTIONS "-gline-tables-only")
+    set_property(SOURCE src/direct6.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
 endif()
 
 if(WIN32)
     target_link_libraries(armyoftworecomp PRIVATE d3d12 dxgi d3dcompiler ws2_32 iphlpapi synchronization dbghelp pdh gdi32 winmm bcrypt)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+    find_package(Iconv REQUIRED)
     target_sources(armyoftworecomp PRIVATE src/identity_openssl.cpp)
-    target_link_libraries(armyoftworecomp PRIVATE OpenSSL::Crypto ${CMAKE_DL_LIBS})
+    target_link_libraries(armyoftworecomp PRIVATE OpenSSL::Crypto Iconv::Iconv ${CMAKE_DL_LIBS})
 endif()
 
 # Online play over Steam (src/steam_net.cpp) with the Steamworks SDK in

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <stdexcept>
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -21,6 +22,7 @@
 #include "debug_menu.h"
 #include "debug_tools.h"
 #include "dlc_folder.h"
+#include "coop_diagnostics.h"
 #include "coop_invite.h"
 #include "coop_net_status.h"
 #include "ea_server.h"
@@ -33,6 +35,7 @@
 #include "menu_mouse.h"
 #ifdef AO2_LINUX_VULKAN
 #include "vulkan_backend.h"
+#include "host_controls.h"
 #else
 #include "gpu/native/native_graphics_system.h"
 #include "gpu/native/renderer.h"
@@ -98,7 +101,7 @@ public:
   void OnPostSetup() override
   {
     utils::LoadSettingsFiles();
-    rex::cvar::SetFlagByName("log_to_files", "true");
+    ao2::diagnostics::Start();
     // The logs folder: what it is and what to send with a bug report
     // (logs\README.txt, log_files.h). With log files off nothing is written.
     ao2::WriteLogsReadme();
@@ -107,8 +110,10 @@ public:
       REXLOG_WARN("{} not found (was the game moved without its settings folder?): default keys",
                   rex::path_to_utf8(utils::SettingsDir() / "mapping.toml"));
     }
+#ifndef AO2_LINUX_VULKAN
     // After the runtime's own setup, so its filter does not replace ours.
     ao2::hang::InstallCrashHandler();
+#endif
     // The port's own menus speak the game's language.
     ao2::text::Init();
 
@@ -134,10 +139,12 @@ public:
     // Online co-op: where the game finds EA's (emulated) servers, and the
     // built-in server when this player hosts.
     ao2::ea::Start();
-    // Steam can supply the gamertag before presence announces it.
-    ao2::steam::Start();
-    // Invites (Private Co-op): finds the other players, carries invites.
-    ao2::invite::Start();
+    if (ao2::ea::NetMode() != "direct6")
+    {
+      // Steam can supply the gamertag before presence announces it.
+      ao2::steam::Start();
+      ao2::invite::Start();
+    }
     // Online co-op: the connection overlay and a dropped partner's rejoin.
     ao2::coop::status::Start();
 
@@ -145,8 +152,10 @@ public:
     {
 #ifndef AO2_LINUX_VULKAN
       ao2::gpu::SetPresentWindow(window()->GetNativeWindowHandle());
-#endif
       ao2::aspect::SetWindow(window()->GetNativeWindowHandle());
+#else
+      ao2::host::Observe(*window());
+#endif
       ao2::mouse::Attach(window());
       ao2::skip::Attach(window());
       ao2::gfxmenu::Attach(window());
@@ -192,6 +201,10 @@ public:
 
   void OnShutdown() override
   {
+    ao2::diagnostics::Stop();
+#ifdef AO2_LINUX_VULKAN
+    ao2::host::Detach();
+#endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     rex::perf::FlushCsv();
 #endif
@@ -199,8 +212,16 @@ public:
 
   void OnConfigureLogging(rex::LogConfig &config) override
   {
-    // Existing settings may contain the old default (false).
-    rex::cvar::SetFlagByName("log_to_files", "true");
+    if (!rex::cvar::GetFlagByName("ao2_profile").empty())
+    {
+      // The SDK auto-creates a file under app_name. Its explicit log_file
+      // override runs after this callback and bypasses log_to_files.
+      if (!rex::cvar::GetFlagByName("log_file").empty())
+        throw std::runtime_error("Managed profiles require an empty log_file override");
+      config.app_name.clear();
+      config.log_file.clear();
+      return;
+    }
     ao2::PruneOldLogs(config.log_dir);
     if (std::filesystem::path("logs") != config.log_dir) ao2::PruneOldLogs("logs");
   }
