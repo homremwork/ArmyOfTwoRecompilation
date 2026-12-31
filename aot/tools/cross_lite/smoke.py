@@ -41,6 +41,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ao2-diag-") as cwd:
         for unit in diagnostics:
             sp.run([folder / ("ao2_" + unit + extension)], cwd=cwd, check=True, timeout=30)
+        if os.name == "nt":
+            sp.run([folder / "ao2_seh_check.exe", "--page-read"], cwd=cwd,
+                   check=True, timeout=10)
     identity(folder / ("ao2_identity_check" + extension))
 
 

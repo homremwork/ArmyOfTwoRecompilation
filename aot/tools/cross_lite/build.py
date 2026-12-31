@@ -20,13 +20,14 @@ UNITS = {
     "identity": SRC / "identity.cpp",
     "verify": HERE / "identity_check.cpp",
     "seh": HERE / "seh_check.cpp",
+    "page": HERE / "seh_page_read.cpp",
     **{name: HERE.parent / "diagnostics" / (name + ".cpp") for name in ("check", "trial", "bench")},
 }
 TARGETS = {
     "ao2_lobby_server": (["lobby", "ea"], ["ws2_32", "iphlpapi"]),
     "ao2_pair6": (["pair", "ea", "link", "control", "math"], ["ws2_32", "iphlpapi"]),
     "ao2_identity_check": (["identity", "verify"], ["bcrypt"]),
-    "ao2_seh_check": (["seh", "math"], []),
+    "ao2_seh_check": (["seh", "page", "math"], []),
     **{"ao2_diag_" + name: ([name], []) for name in ("check", "trial", "bench")},
 }
 
@@ -46,7 +47,8 @@ def inspect(reader, path, libraries):
     symbols = {
         "ao2_pair6": ("WSAStartup", "bind", "setsockopt", "connect", "send", "recv"),
         "ao2_identity_check": ("BCryptSignHash", "BCryptVerifySignature"),
-        "ao2_seh_check": ("RaiseException", "VirtualProtect", "__C_specific_handler", "log2f"),
+        "ao2_seh_check": ("RaiseException", "VirtualProtect", "__C_specific_handler", "log2f",
+                          "VirtualAlloc", "VirtualFree", "SetErrorMode", "SetUnhandledExceptionFilter"),
     }
     for api in symbols.get(path.stem, ()):
         if f"Symbol: {api} (" not in text:
@@ -60,7 +62,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", type=Path, required=True, help="LLVM-MinGW install root")
     parser.add_argument("--out", type=Path, required=True, help="new or empty output directory")
+    parser.add_argument("--seh-only", action="store_true", help="build and inspect only ao2_seh_check")
     args = parser.parse_args()
+    targets = {"ao2_seh_check": TARGETS["ao2_seh_check"]} if args.seh_only else TARGETS
+    needed = {unit for objects, _ in targets.values() for unit in objects}
     folder = args.toolchain.resolve() / "bin"
     compiler = folder / "x86_64-w64-mingw32-clang++"
     reader = folder / "llvm-readobj"
@@ -84,15 +89,22 @@ def main():
         work = Path(name)
         env["TMPDIR"] = name
         for unit, src in UNITS.items():
+            if unit not in needed:
+                continue
             extra = ["-fms-extensions", "-fno-builtin-log2f"] if unit == "seh" else []
             sp.run([compiler, *flags, *extra, "-c", src, "-o", work / (unit + ".o")],
                    env=env, check=True)
-        for target, (objects, libraries) in TARGETS.items():
+        for target, (objects, libraries) in targets.items():
             path = work / (target + ".exe")
-            sp.run([compiler, "-static", "-Wl,--no-insert-timestamp", "-Wl,-s", "-o", path,
+            link_map = work / "seh.map"
+            extra = ["-Xlinker", "-Map=" + str(link_map)] if target == "ao2_seh_check" else []
+            sp.run([compiler, "-static", "-Wl,--no-insert-timestamp", "-Wl,-s", *extra, "-o", path,
                     *(work / (obj + ".o") for obj in objects), *("-l" + lib for lib in libraries)],
                    env=env, check=True)
             checksums.append(f"{inspect(reader, path, libraries)}  {path.name}\n")
+            if target == "ao2_seh_check":
+                from seh_scope import check_scope
+                check_scope(path.read_bytes(), link_map.read_text())
         for path in work.glob("*.exe"):
             path.rename(out / path.name)
     (out / "SHA256SUMS").write_text("".join(checksums), encoding="ascii")

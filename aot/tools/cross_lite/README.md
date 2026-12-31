@@ -14,7 +14,7 @@ curl -fLsS "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$a
 echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  $work/$archive" | sha256sum --check
 mkdir "$work/toolchain"
 tar -xf "$work/$archive" --strip-components=1 --no-same-owner -C "$work/toolchain"
-python3 aot/tools/cross_lite/build.py --toolchain "$work/toolchain" --out "$work/windows"
+python3 -B aot/tools/cross_lite/build.py --toolchain "$work/toolchain" --out "$work/windows"
 (cd "$work/windows" && sha256sum --check SHA256SUMS)
 echo "$work/windows"
 ```
@@ -26,7 +26,7 @@ The Python builder invokes Clang 23.1.8 for `x86_64-w64-windows-gnu` with C++23,
 | `ao2_lobby_server.exe` | Original standalone IPv4 LAN server compiled from `lobby_server_main.cpp` and `ea_server.cpp`. This listens on multiple interfaces if run. The smoke tests never launch it. |
 | `ao2_pair6.exe` | Linux fixture source compiled with Windows Winsock startup, the real EA, AO2L and admission handlers and deterministic math. For local IPv6 use only with the controlled pair driver. |
 | `ao2_identity_check.exe` | Real Windows CNG key generation, persistence and signing. Run through the smoke driver in a temporary working directory. |
-| `ao2_seh_check.exe` | Software exception with a Windows SEH filter, a separate C++ throw/catch, and 4,096 comparisons of the redirected UCRT log2f import with B's deterministic implementation. |
+| `ao2_seh_check.exe` | Software exception with a Windows SEH filter, a separate C++ throw/catch, and 4,096 comparisons of the redirected UCRT log2f import with B's deterministic implementation. A separate `--page-read` mode tests a real access violation. |
 | `ao2_diag_check.exe`, `ao2_diag_trial.exe`, `ao2_diag_bench.exe` | Original diagnostic ring checks, capture and watchdog trials, and an optional standalone microbenchmark. |
 
 ## Run on a native Windows x64 test machine
@@ -41,6 +41,32 @@ python -B aot/tools/direct6/test_pair.py C:\work\windows\ao2_pair6.exe --reject
 ```
 
 `smoke.py` runs the two diagnostic tests, the Windows exception and log2f check, and creates a throwaway identity in a temporary directory. It reloads the same public key in a second process, checks the SHA-256 player ID and verifies both signatures with Python cryptography. No identity bytes are printed. The pair fixture uses synthetic XUIDs. Standalone admission deliberately omits the game's math hook requirement. Run the separate SEH check to test the actual patch.
+
+## Hardware exception check
+
+The Windows smoke driver launches `--page-read` in its own process with a ten-second timeout. The test reads a normal control byte, then one byte from a private page allocated with `PAGE_NOACCESS`. The filter accepts only a read access violation at the exact scratch address. It releases the page on return. The probe suppresses fault dialogs, installs a last-resort process exit handler, and never requests a dump. Run outside a debugger, which may intercept first-chance exceptions. No game or external process memory is involved.
+
+To rebuild only this executable on Linux, use the same toolchain as above.
+
+```bash
+python3 -B aot/tools/cross_lite/build.py --seh-only --toolchain "$work/toolchain" --out "$work/seh"
+(cd "$work/seh" && sha256sum --check SHA256SUMS)
+```
+
+Run both modes on Windows 10 x64 from the copied output folder.
+
+```powershell
+& .\ao2_seh_check.exe
+if ($LASTEXITCODE -ne 0) { throw "Software SEH, C++ or log2f failed ($LASTEXITCODE)" }
+& .\ao2_seh_check.exe --page-read
+if ($LASTEXITCODE -ne 0) { throw "Hardware SEH failed ($LASTEXITCODE)" }
+```
+
+For `--page-read`, exits 4 and 5 indicate allocation or release failure, 6 indicates a wrong control or fault result, and 8 means an exception reached the last-resort handler. Any nonzero exit or timeout fails the test.
+
+The Linux builder checks the linked x64 PE against its temporary linker map. It verifies the caller's unwind entry, imported `__C_specific_handler`, filter and recovery targets, and a protected range covering both the call and its return address. The separate leaf must contain the expected one-byte load and return. These checks are specific to the pinned compiler and linker. Review changed machine code before updating the checks.
+
+With LLVM-MinGW 23.1.8 at `-O2`, the call and return RVAs were `0x133a` and `0x133f` in the protected range `[0x133a, 0x1340)`. The checker also rejected incorrect guard, leaf and filter map entries individually. In a compile-only control, replacing `ao2_page_read(ptr)` with a direct volatile load in the same function produced a load and unconditional false return. The guard disappeared from `llvm-readobj --unwind`. Keep the read in its own translation unit without LTO. This result gives no assurance for inlined memory accesses or arbitrary SDK exception sites. Windows must still exercise the actual fault and recovery.
 
 ## Evidence and limits
 
