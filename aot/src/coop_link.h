@@ -9,6 +9,10 @@ namespace ao2::coop::link
   // The Steam bridge (steam_net.cpp) carries it like the game's own ports.
   inline constexpr uint16_t kPort = 1002;
 
+  // Observed destination of the game's VDP traffic. The IPv4 address is in
+  // network order, the side-channel port in host order.
+  void NoteGamePeer(uint32_t ip, uint16_t port = kPort);
+
   // Called at the GameManager session boundaries. The ID changes once per
   // session, even when a rematch uses the same address and frame numbers.
   void BeginSession();

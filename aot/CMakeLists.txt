@@ -8,6 +8,13 @@ project(armyoftworecomp LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(AO2_HEADLESS "Build the standalone Linux LAN components without guest code or the SDK" OFF)
+if(AO2_HEADLESS)
+    enable_testing()
+    add_subdirectory(headless)
+    return()
+endif()
+
  set(REXSDK_VERSION "0.10.0.8-dev.g1406e1b")
 
 # Fetch the ReXGlue SDK for this platform into rexglue/<platform> if not

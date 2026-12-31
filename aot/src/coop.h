@@ -1,7 +1,7 @@
 // coop.h - Online co-op state shared by the input hooks.
 #pragma once
 
-#include <atomic>
+#include "coop_session.h"
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -44,12 +44,6 @@ namespace ao2::coop
     uint32_t sync = load(0x831F3008);
     return sync != 0 && load(sync + 16) == 4;
   }
-
-  // A network co-op session is on: from the moment EA's game manager starts
-  // (lobby) until the game is destroyed - unlike OnlineLockstep this
-  // includes the level start (intro movie) before the lockstep runs.
-  // Set from the DirtySock debug output hooks (coop_debug.cpp).
-  inline std::atomic<bool> network_session{false};
 
   // Anything local-only (skipping a movie or cutscene, cheats) must be off.
   inline bool InNetworkGame(const uint8_t *base)
